@@ -63,6 +63,9 @@ public:
     bool sideBySide() const { return m_sideBySide; }
     // Whether submodule entries offer to show / hide their files (DiffOptions::SubmoduleLog).
     void setSubmoduleToggles(bool on) { m_submoduleToggles = on; }
+    // Whether the next showHeader() shows the commit message below the card ("Selected files only"
+    // leaves it out: the files' diffs are what is wanted).
+    void setShowMessage(bool on) { m_showMessage = on; }
     // Which buttons the next appendDiff() shows; `hunks`: also on each hunk (when the diff shown is
     // the plain one git applies, i.e. not ignoring white space and not an old / new version).
     void setActions(ActionSet set, bool hunks) {
@@ -225,6 +228,7 @@ private:
 
     Mode m_mode = ShowDiff;
     bool m_sideBySide = false;
+    bool m_showMessage = true;
     int m_splitWidth = 0;                   // characters per side of the rendered split rows (0: none)
     QHash<int, SplitRow> m_splitRows;       // block number -> side-by-side row
     DiffResult m_lastResult;                // for re-rendering when the width changes

@@ -548,7 +548,7 @@ void DiffView::showHeader(const CommitInfo &c, const QList<RefInfo> &refs, const
     m_cardEnd = int(m_meta.size());
 
     // The message after the subject line, indented like git log does.
-    if (!c.id.isPseudo()) {
+    if (!c.id.isPseudo() && m_showMessage) {
         QStringList body = c.message().split(QLatin1Char('\n'));
         body.removeFirst();
         while (!body.isEmpty() && body.first().trimmed().isEmpty()) body.removeFirst();

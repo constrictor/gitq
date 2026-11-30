@@ -557,20 +557,20 @@ void RepoTab::buildUi() {
         connect(b, &QToolButton::toggled, this, [this, redisplay](bool on) {
             if (on) redisplay();
         });
-    connect(m_patchMode, &QToolButton::toggled, this, [this](bool) { fillFileList(); });
+    connect(m_patchMode, &QToolButton::toggled, this, [this](bool) {
+        fillFileList();
+        if (m_onlySelected->isChecked()) redisplayDiff();   // "Selected files only" applies to Patch mode only
+    });
 
     connect(m_files, &QListView::clicked, this, &RepoTab::onFileClicked);
     connect(m_files->selectionModel(), &QItemSelectionModel::selectionChanged, this, &RepoTab::onFileSelectionChanged);
     connect(m_onlySelected, &QCheckBox::toggled, this, [this](bool on) {
         Settings::instance().onlySelectedFiles = on;
         m_onlyFiles.clear();
-        if (on) {
-            onFileSelectionChanged();
-        } else {
-            const QString top = m_diff->fileAtTop();
-            m_diff->replaceDiff(m_lastDiff);
-            if (!top.isEmpty()) m_diff->scrollToFile(top);
-        }
+        if (on) m_onlyFiles = selectedFiles(QString());
+        m_onlyKey = diffKey();
+        redisplayDiff();   // the commit message is left out while on
+        if (on && !m_onlyFiles.isEmpty()) m_diff->scrollToFile(m_onlyFiles.first());
     });
     connect(m_files, &QListView::customContextMenuRequested, this, &RepoTab::fileMenu);
     connect(m_diff, &DiffView::commitLinkActivated, this, [this](const Oid &id) {
@@ -929,6 +929,7 @@ void RepoTab::showCommit(const Oid &id) {
     QList<DiffView::Link> parents, children;
     for (const Oid &p : c->parents) parents.append({p, headlineOf(p)});
     for (const Oid &ch : m_model->childrenOf(id)) children.append({ch, headlineOf(ch)});
+    m_diff->setShowMessage(!onlySelectedActive());
     m_diff->showHeader(*c, m_model->refsFor(id), m_refs.headBranch, parents, children, Settings::instance().dateFormat);
     m_diff->setFindSpec(m_findSpec);
 
@@ -1017,28 +1018,10 @@ void RepoTab::onDiffReady() {
         if (same(job.diff, m_lastDiff)) return;
     }
     m_lastDiff = job.diff;
-    int keep = 0;
     // Re-render the header + diff (the header may already be present for this commit).
-    if (!m_rangeDiff) {
-        const CommitInfo *c = m_model->commitAt(m_model->rowOf(m_selected));
-        if (!c) return;
-        QList<DiffView::Link> parents, children;
-        for (const Oid &p : c->parents) parents.append({p, headlineOf(p)});
-        for (const Oid &ch : m_model->childrenOf(m_selected)) children.append({ch, headlineOf(ch)});
-        keep = m_diff->verticalScrollBar()->value();
-        m_diff->showHeader(*c, m_model->refsFor(m_selected), m_refs.headBranch, parents, children,
-                           Settings::instance().dateFormat);
-        if (m_nearbyWatcher.isFinished() && m_nearbyWatcher.future().isValid()) {
-            NearbyRefs n = m_nearbyWatcher.result();
-            if (n.id == m_selected) m_diff->showNearby(n, Settings::instance().maxRefs);
-        }
-        m_diff->verticalScrollBar()->setValue(keep);
-    } else {
-        // Redisplay (options changed): start from the header again.
-        keep = m_diff->verticalScrollBar()->value();
-        m_diff->showRangeHeader(m_rangeHeader);
-        m_diff->verticalScrollBar()->setValue(keep);
-    }
+    if (!m_rangeDiff && !m_model->commitAt(m_model->rowOf(m_selected))) return;
+    const int keep = m_diff->verticalScrollBar()->value();
+    showDiffHeader();
     m_diff->setSubmoduleToggles(m_submoduleMode->currentIndex() == DiffOptions::SubmoduleLog);
     m_diff->setMode(m_modeOld->isChecked() ? DiffView::ShowOld : m_modeNew->isChecked() ? DiffView::ShowNew : DiffView::ShowDiff);
     m_diff->setWordMode(DiffView::WordMode(m_wordDiff->currentIndex()));
@@ -1069,6 +1052,33 @@ void RepoTab::onDiffReady() {
     }
     m_fillingFiles = false;
     updateLocalUi();
+}
+
+void RepoTab::showDiffHeader() {
+    const int keep = m_diff->verticalScrollBar()->value();
+    if (m_rangeDiff) {
+        m_diff->showRangeHeader(m_rangeHeader);
+    } else if (const CommitInfo *c = m_model->commitAt(m_model->rowOf(m_selected))) {
+        QList<DiffView::Link> parents, children;
+        for (const Oid &p : c->parents) parents.append({p, headlineOf(p)});
+        for (const Oid &ch : m_model->childrenOf(m_selected)) children.append({ch, headlineOf(ch)});
+        m_diff->setShowMessage(!onlySelectedActive());
+        m_diff->showHeader(*c, m_model->refsFor(m_selected), m_refs.headBranch, parents, children,
+                           Settings::instance().dateFormat);
+        if (m_nearbyWatcher.isFinished() && m_nearbyWatcher.future().isValid()) {
+            NearbyRefs n = m_nearbyWatcher.result();
+            if (n.id == m_selected) m_diff->showNearby(n, Settings::instance().maxRefs);
+        }
+    }
+    m_diff->verticalScrollBar()->setValue(keep);
+}
+
+void RepoTab::redisplayDiff() {
+    if (m_rangeDiff ? !m_rangeValid : !m_hasSelection) return;
+    const QString top = m_diff->fileAtTop();
+    showDiffHeader();
+    if (m_diffWatcher.isFinished()) m_diff->appendDiff(onlySelectedDiff(m_lastDiff));   // else: onDiffReady() does it
+    if (!top.isEmpty()) m_diff->scrollToFile(top);
 }
 
 bool RepoTab::onlySelectedActive() const { return m_onlySelected->isChecked() && m_patchMode->isChecked(); }

@@ -136,6 +136,11 @@ private:
     void showRangeDiff(const Oid &from, const Oid &to, const QString &header = {});
     void startDiff();
     void onDiffReady();
+    // Shows the header of the commit or range shown (keeping the scroll position); the diff is
+    // appended after it.
+    void showDiffHeader();
+    // Redisplays the header and the diff shown (the header's content changed).
+    void redisplayDiff();
     void fillFileList();
     DiffOptions diffOptions() const;
     QString headlineOf(const Oid &id);

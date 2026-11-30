@@ -599,6 +599,38 @@ private slots:
         shot(&w, "commit-range");
     }
 
+    void onlySelectedFilesHidesMessage() {
+        test::TestRepo r;
+        r.commit("Base", {{"a.txt", "a\n"}});
+        r.commit("Change\n\nThe body of the message.", {{"a.txt", "a2\n"}, {"b.txt", "b\n"}});
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        child<QTreeView>(&w, "commitList")->setCurrentIndex(model(&w)->index(0, 0));
+        const QString body = QStringLiteral("The body of the message.");
+        QTRY_VERIFY(diffText(&w).contains(body));
+        QTRY_COMPARE(diffFiles(&w).size(), 2);
+
+        auto *only = child<QCheckBox>(&w, "onlySelectedFiles");
+        only->setChecked(true);
+        QVERIFY(!diffText(&w).contains(body));
+        QVERIFY(diffText(&w).contains(QStringLiteral("Change")));   // the card stays
+        QCOMPARE(diffFiles(&w).size(), 2);
+
+        // Another commit while on: no message either.
+        child<QTreeView>(&w, "commitList")->setCurrentIndex(model(&w)->index(1, 0));
+        QTRY_COMPARE(diffFiles(&w), QStringList({QStringLiteral("a.txt")}));
+        child<QTreeView>(&w, "commitList")->setCurrentIndex(model(&w)->index(0, 0));
+        QTRY_COMPARE(diffFiles(&w).size(), 2);
+        QVERIFY(!diffText(&w).contains(body));
+
+        only->setChecked(false);
+        QVERIFY(diffText(&w).contains(body));
+        QCOMPARE(diffFiles(&w).size(), 2);
+        Settings::instance().onlySelectedFiles = false;
+    }
+
     void commitPaneDocked() {
         MainWindow w(repo->path(), {});
         w.resize(1200, 900);
