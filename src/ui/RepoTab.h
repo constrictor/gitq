@@ -128,8 +128,12 @@ private:
 
     // selection & display
     void onCurrentRowChanged(int row);
+    // The selection of the commit list changed: one commit, or the combined diff of a range of rows.
+    void onListSelectionChanged();
     void showCommit(const Oid &id);
-    void showRangeDiff(const Oid &from, const Oid &to);
+    // Combined diff of the rows `top` (newest) to `bottom` (oldest): from bottom's parent to top.
+    void showCommitRange(int top, int bottom);
+    void showRangeDiff(const Oid &from, const Oid &to, const QString &header = {});
     void startDiff();
     void onDiffReady();
     void fillFileList();

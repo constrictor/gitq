@@ -557,6 +557,48 @@ private slots:
         Settings::instance().onlySelectedFiles = false;
     }
 
+    void commitRangeDiff() {
+        const QByteArray text = "one\ntwo\n";
+        test::TestRepo r;
+        r.commit("Base", {{"base.txt", text}});
+        r.commit("A", {{"a.txt", text}});
+        r.commit("B", {{"b.txt", text}});
+        r.commit("C", {{"c.txt", text}});
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        QCOMPARE(model(&w)->rowCount(), 4);
+        auto *list = child<QTreeView>(&w, "commitList");
+        auto click = [&](int row, Qt::KeyboardModifiers mods) {
+            const QModelIndex i = model(&w)->index(row, 1);
+            list->scrollTo(i);
+            QTest::mouseClick(list->viewport(), Qt::LeftButton, mods, list->visualRect(i).center());
+        };
+        const QString base = QStringLiteral("base.txt"), a = QStringLiteral("a.txt"), b = QStringLiteral("b.txt"),
+                      c = QStringLiteral("c.txt");
+
+        // Shift+click: the two newest commits together.
+        click(0, Qt::NoModifier);
+        QTRY_COMPARE(diffFiles(&w), QStringList({c}));
+        click(1, Qt::ShiftModifier);
+        QTRY_COMPARE(diffFiles(&w), QStringList({b, c}));
+        QVERIFY(diffText(&w).contains(QStringLiteral("Combined diff of 2 commits")));
+        QCOMPARE(list->selectionModel()->selectedRows().size(), 2);
+
+        // Down to the root commit: everything is added.
+        click(3, Qt::ShiftModifier);
+        QTRY_COMPARE(diffFiles(&w), QStringList({a, b, base, c}));
+        QVERIFY(diffText(&w).contains(QStringLiteral("Combined diff of 4 commits")));
+
+        // A plain click: one commit again.
+        click(2, Qt::NoModifier);
+        QTRY_COMPARE(diffFiles(&w), QStringList({a}));
+        QVERIFY(!diffText(&w).contains(QStringLiteral("Combined diff")));
+        QCOMPARE(list->selectionModel()->selectedRows().size(), 1);
+        shot(&w, "commit-range");
+    }
+
     void commitPaneDocked() {
         MainWindow w(repo->path(), {});
         w.resize(1200, 900);

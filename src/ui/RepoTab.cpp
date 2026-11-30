@@ -515,8 +515,10 @@ void RepoTab::buildUi() {
     m_commitPane->setEnabled(!m_repo.isBare());
 
     // --- wiring
-    connect(m_list->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
-            [this](const QModelIndex &cur) { onCurrentRowChanged(cur.isValid() ? cur.row() : -1); });
+    // Qt emits these in either order (a click moves the current row first, setCurrentIndex() with a
+    // selection command selects first): act once both agree.
+    connect(m_list->selectionModel(), &QItemSelectionModel::currentRowChanged, this, &RepoTab::onListSelectionChanged);
+    connect(m_list->selectionModel(), &QItemSelectionModel::selectionChanged, this, &RepoTab::onListSelectionChanged);
     connect(m_list, &CommitListView::rowContextMenu, this, &RepoTab::rowMenu);
     connect(m_list, &CommitListView::refContextMenu, this, &RepoTab::refMenu);
     connect(m_backBtn, &QToolButton::clicked, this, [this] { goHistory(-1); });
@@ -856,6 +858,46 @@ void RepoTab::onCurrentRowChanged(int row) {
     showCommit(c->id);
 }
 
+void RepoTab::onListSelectionChanged() {
+    const QModelIndex cur = m_list->currentIndex();
+    if (!cur.isValid()) return;
+    int top = -1, bottom = -1;
+    for (const QModelIndex &i : m_list->selectionModel()->selectedRows()) {
+        top = top < 0 ? i.row() : qMin(top, i.row());
+        bottom = qMax(bottom, i.row());
+    }
+    if (top < 0 || cur.row() < top || cur.row() > bottom) return;   // the other signal follows
+    if (top == bottom) onCurrentRowChanged(top);
+    else showCommitRange(top, bottom);
+}
+
+void RepoTab::showCommitRange(int top, int bottom) {
+    const CommitInfo *newest = m_model->commitAt(top);
+    const CommitInfo *oldest = m_model->commitAt(bottom);
+    if (!newest || !oldest) return;
+    // The real first parent, as the diff of a single commit uses (the list's may be rewritten);
+    // the local changes rows have their parent in the list only. The empty tree for a root commit
+    // (or the index row of an unborn branch, whose parent is null).
+    const QList<Oid> parents = oldest->id.isPseudo() ? oldest->parents : m_repo.readCommit(oldest->id).parents;
+    const Oid from = parents.isEmpty() || parents.first().isNull() ? Oid::emptyTreeId() : parents.first();
+    const Oid to = newest->id;
+    if (m_rangeDiff && m_rangeValid && m_diffFrom == from && m_diffTo == to) return;
+
+    auto label = [&](const Oid &id) {
+        return id.isPseudo() ? (id.isWorkdir() ? tr("local changes") : tr("index"))
+                             : QStringLiteral("%1 (%2)").arg(id.shortHex(10), headlineOf(id));
+    };
+    QString header = tr("Combined diff of %1 commits\n  from %2\n    to %3")
+                         .arg(bottom - top + 1)
+                         .arg(label(oldest->id), label(to));
+    // A range across branches also shows the changes between them.
+    Oid tip = to;
+    if (tip.isPseudo()) tip = m_refs.head;
+    if (!oldest->id.isPseudo() && !tip.isNull() && !m_repo.isAncestor(oldest->id, tip))
+        header += QLatin1Char('\n') + tr("Note: not a single line of history; the diff includes changes from other branches");
+    showRangeDiff(from, to, header);
+}
+
 QString RepoTab::headlineOf(const Oid &id) {
     if (const CommitInfo *c = m_model->commitAt(m_model->rowOf(id))) return c->subject;
     return m_repo.readCommit(id).subject;
@@ -911,7 +953,7 @@ void RepoTab::showCommit(const Oid &id) {
     startDiff();
 }
 
-void RepoTab::showRangeDiff(const Oid &from, const Oid &to) {
+void RepoTab::showRangeDiff(const Oid &from, const Oid &to, const QString &header) {
     m_rangeDiff = true;
     m_rangeValid = true;
     m_diffFrom = from;
@@ -920,7 +962,7 @@ void RepoTab::showRangeDiff(const Oid &from, const Oid &to) {
         return id.isPseudo() ? (id.isWorkdir() ? tr("local changes") : tr("index"))
                              : QStringLiteral("%1 (%2)").arg(id.shortHex(10), headlineOf(id));
     };
-    m_rangeHeader = tr("Diff from %1\n       to %2").arg(label(from), label(to));
+    m_rangeHeader = !header.isEmpty() ? header : tr("Diff from %1\n       to %2").arg(label(from), label(to));
     m_diff->showRangeHeader(m_rangeHeader);
     startDiff();
 }

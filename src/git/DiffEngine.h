@@ -99,7 +99,7 @@ public:
     // Diff of a commit against its parents: normal diff for 0/1 parent, combined (--cc) for merges.
     // Pseudo ids: Oid::workdirId() = index vs work tree; Oid::indexId() = HEAD vs index.
     static DiffResult diffCommit(const Repository &repo, const Oid &id, const DiffOptions &opts);
-    // Diff from `from` to `to` (either may be a pseudo id).
+    // Diff from `from` to `to` (either may be a pseudo id; `from` may be Oid::emptyTreeId()).
     static DiffResult diffBetween(const Repository &repo, const Oid &from, const Oid &to, const DiffOptions &opts);
     // Diff of a merge against one of its parents (1-based index), like `git diff M^n M`.
     static DiffResult diffAgainstParent(const Repository &repo, const Oid &id, int parent, const DiffOptions &opts);

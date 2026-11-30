@@ -14,7 +14,7 @@ CommitListView::CommitListView(QWidget *parent) : QTreeView(parent) {
     setUniformRowHeights(true);
     setAllColumnsShowFocus(true);
     setSelectionBehavior(SelectRows);
-    setSelectionMode(SingleSelection);
+    setSelectionMode(ContiguousSelection);   // shift+click / drag: a range of commits
     setItemsExpandable(false);
     setTextElideMode(Qt::ElideRight);
     setVerticalScrollMode(ScrollPerPixel);

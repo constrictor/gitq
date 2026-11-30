@@ -82,6 +82,8 @@ gitq fills the gap with a fast, focused history browser that:
 - Author and date columns (relative or absolute dates); rows for uncommitted and staged local changes.
 - Streaming load with a progress indicator; selection by SHA prefix, ref name or any revision
   expression (the find bar's "commit id" mode); back/forward navigation history.
+- Selecting a continuous range of rows (Shift+click, drag) shows the combined diff of those commits
+  (oldest one's parent to newest one).
 
 ### 6.3 Commit details and diff
 

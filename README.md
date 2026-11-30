@@ -59,6 +59,9 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   uncommitted / staged changes rows.
 - Multi-line commit list (View menu): author and date under the headline, the commit id at the top
   right (shortened when the row is narrow).
+- Range of commits: Shift+click (or drag) in the commit list selects a continuous range of rows and
+  shows their combined diff, from the oldest one's parent to the newest one (local changes rows
+  included); a note says when the range isn't a single line of history.
 - Find bar above the list: back/forward history buttons, one search field with match-case (Aa) and
   regex (.*) toggles and previous / next arrows, and a chip choosing what to search: text in all fields /
   headline / message / author / committer, *touching paths*, *adding/removing string* (`-S`), *changing

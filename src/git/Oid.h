@@ -30,6 +30,8 @@ struct Oid {
     // Pseudo ids used for "local uncommitted changes" rows, as in gitk.
     static Oid workdirId() { Oid r; return r; }          // 0000...0000
     static Oid indexId() { Oid r; r.oid.id[GIT_OID_SHA1_SIZE - 1] = 1; return r; } // 0000...0001
+    // git's empty tree: the "from" side of a diff that starts before a root commit.
+    static Oid emptyTreeId() { return fromHex(QStringLiteral("4b825dc642cb6eb9a060e54bf8d69288fbee4904")); }
 
     bool isNull() const { return git_oid_is_zero(&oid); }
     bool isWorkdir() const { return isNull(); }

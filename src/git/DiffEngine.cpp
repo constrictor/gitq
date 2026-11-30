@@ -332,6 +332,7 @@ DiffResult fromGitDiff(const Repository &repo, git_diff *diff, const DiffOptions
 }
 
 TreePtr treeForCommit(const Repository &repo, const Oid &id) {
+    if (id == Oid::emptyTreeId()) return {};   // a null tree: libgit2 diffs it as empty
     CommitPtr c = repo.lookupCommit(id);
     if (!c) return {};
     git_tree *t = nullptr;
