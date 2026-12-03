@@ -251,7 +251,8 @@ private:
     Choice *m_wordDiff;
     Choice *m_submoduleMode;
     DiffView *m_diff;
-    QToolButton *m_flatMode, *m_groupedMode, *m_treeMode;
+    QToolButton *m_flatMode, *m_groupedMode, *m_treeMode, *m_fullTreeMode;
+    bool m_showingFullTree = false;   // the file list shows all files of the commit
     QTreeView *m_files;
     FileListModel *m_fileModel;
     FileListDelegate *m_fileDelegate;
@@ -293,8 +294,8 @@ private:
     void onFileSelectionChanged();
     void selectFilesInList(const QStringList &paths);
     QSet<QString> m_expandedSubmodules;         // submodules whose files are shown (SubmoduleLog)
-    QSet<QString> m_treeExpanded;               // Tree mode: expanded folders
-    QSet<QString> m_collapsedFolders;           // Grouped mode: collapsed folders
+    QSet<QString> m_treeExpanded;               // Full tree mode: expanded folders
+    QSet<QString> m_collapsedFolders;           // Grouped / Tree modes: collapsed folders
     QSet<QString> m_collapsedSubmodules;        // collapsed submodule nodes whose files are in the diff anyway
     bool m_selectFirstWhenDone = false;
     QList<Oid> m_history;

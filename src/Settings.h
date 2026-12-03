@@ -37,7 +37,7 @@ struct Settings {
     bool wrapDiff = false;
     bool syntaxHighlighting = true;   // colour code in the diff pane
     bool sideBySide = false;          // diff pane: old and new side by side
-    int fileListMode = 0;             // file list of changes: 0 flat, 1 grouped by folder
+    int fileListMode = 0;             // file list of changes: 0 flat, 1 grouped by folder, 2 tree
     int diffContext = 3;
     bool ignoreSpace = false;
     bool onlySelectedFiles = false;   // the diff shows only the files selected in the file list

@@ -98,12 +98,13 @@ gitq fills the gap with a fast, focused history browser that:
 
 ### 6.4 File list
 
-A tree view in three modes:
+A tree view in four modes:
 
 - Flat mode: lists files changed by the commit with their status and line counts, and keeps the
   selection in sync with the diff position. Submodules are nodes that expand to their changed files.
 - Grouped mode: the same, with the files under a node per folder.
-- Tree mode: browse the commit's tree in nested folders and view file contents.
+- Tree mode: the same, with the files under nested folder nodes.
+- Full tree mode: browse the commit's tree in nested folders and view file contents.
 
 ### 6.5 Search and views
 

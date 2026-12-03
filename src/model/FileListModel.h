@@ -1,7 +1,7 @@
 // The file list to the right of the diff, as a tree:
 // - Flat: the files the commit changes, one row each; a submodule is a node holding its own changed files.
 // - Grouped: the same, with a node for each folder holding the files directly in it.
-// - Tree: all files of the commit, under nested folder nodes.
+// - Tree: nested folder nodes (the changed files, or all files of the commit).
 #pragma once
 
 #include <QAbstractItemModel>

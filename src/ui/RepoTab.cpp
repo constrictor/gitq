@@ -469,8 +469,10 @@ void RepoTab::buildUi() {
     };
     m_flatMode = fileModeButton(tr("Flat"), tr("The files the commit changes"), "flatMode");
     m_groupedMode = fileModeButton(tr("Grouped"), tr("The files the commit changes, by folder"), "groupedMode");
-    m_treeMode = fileModeButton(tr("Tree"), tr("All files of the commit"), "treeMode");
-    (Settings::instance().fileListMode == 1 ? m_groupedMode : m_flatMode)->setChecked(true);
+    m_treeMode = fileModeButton(tr("Tree"), tr("The files the commit changes, in folders"), "treeMode");
+    m_fullTreeMode = fileModeButton(tr("Full tree"), tr("All files of the commit"), "fullTreeMode");
+    const int savedMode = Settings::instance().fileListMode;
+    (savedMode == 1 ? m_groupedMode : savedMode == 2 ? m_treeMode : m_flatMode)->setChecked(true);
     m_fileModel->setMode(fileListMode());
     rbar->addStretch(1);
     // Local changes rows: stage / unstage every file listed.
@@ -549,7 +551,7 @@ void RepoTab::buildUi() {
         connect(b, &QToolButton::toggled, this, [this, redisplay](bool on) {
             if (on) redisplay();
         });
-    for (QToolButton *b : {m_flatMode, m_groupedMode, m_treeMode})
+    for (QToolButton *b : {m_flatMode, m_groupedMode, m_treeMode, m_fullTreeMode})
         connect(b, &QToolButton::toggled, this, [this](bool on) {
             if (on) onFileListModeChanged();
         });
@@ -981,7 +983,7 @@ void RepoTab::startDiff() {
     const DiffOptions opts = diffOptions();
     const bool range = m_rangeDiff;
     const Oid from = m_diffFrom, to = m_rangeDiff ? m_diffTo : m_selected;
-    const bool tree = m_treeMode->isChecked();
+    const bool tree = m_fullTreeMode->isChecked();
     m_diffWatcher.setFuture(QtConcurrent::run([=] {
         DiffJob job;
         job.seq = seq;
@@ -999,7 +1001,7 @@ void RepoTab::startDiff() {
 void RepoTab::onDiffReady() {
     DiffJob job = m_diffWatcher.result();
     if (job.seq != m_diffSeq) return;
-    if (job.seq == m_quietDiffSeq && !m_treeMode->isChecked()) {
+    if (job.seq == m_quietDiffSeq && !m_fullTreeMode->isChecked()) {
         // A refresh of the local changes shown: nothing to do if they are the same.
         auto same = [](const DiffResult &a, const DiffResult &b) {
             if (a.files.size() != b.files.size() || a.error != b.error) return false;
@@ -1035,7 +1037,7 @@ void RepoTab::onDiffReady() {
         m_pendingLine.reset();
     }
     m_fillingFiles = true;
-    if (m_treeMode->isChecked()) {
+    if (m_fullTreeMode->isChecked()) {
         QList<FileListModel::Entry> entries;
         for (const QString &p : job.tree) {
             FileListModel::Entry e;
@@ -1164,22 +1166,23 @@ void RepoTab::applyHunkAnchor() {
         if (show(*it, m_diff->hunkCount(*it) - 1)) return;
 }
 
-bool RepoTab::changesMode() const { return !m_treeMode->isChecked(); }
+bool RepoTab::changesMode() const { return !m_fullTreeMode->isChecked(); }
 
 FileListModel::Mode RepoTab::fileListMode() const {
-    return m_treeMode->isChecked() ? FileListModel::Tree : m_groupedMode->isChecked() ? FileListModel::Grouped : FileListModel::Flat;
+    return m_treeMode->isChecked() || m_fullTreeMode->isChecked() ? FileListModel::Tree : m_groupedMode->isChecked() ? FileListModel::Grouped : FileListModel::Flat;
 }
 
 void RepoTab::onFileListModeChanged() {
-    const bool wasTree = m_fileModel->mode() == FileListModel::Tree;
-    if (changesMode()) Settings::instance().fileListMode = m_groupedMode->isChecked() ? 1 : 0;
+    const bool wasFull = m_showingFullTree;
+    m_showingFullTree = m_fullTreeMode->isChecked();
+    if (changesMode()) Settings::instance().fileListMode = m_treeMode->isChecked() ? 2 : m_groupedMode->isChecked() ? 1 : 0;
     fillFileList();
     // "Selected files only" applies to the changes only.
-    if (wasTree != m_treeMode->isChecked() && m_onlySelected->isChecked()) redisplayDiff();
+    if (wasFull != m_showingFullTree && m_onlySelected->isChecked()) redisplayDiff();
 }
 
 void RepoTab::fillFileList() {
-    if (m_treeMode->isChecked()) {
+    if (m_fullTreeMode->isChecked()) {
         if (m_hasSelection) startDiff();
         return;
     }
@@ -1234,7 +1237,7 @@ static const SubmoduleChange *submoduleAt(const DiffResult &d, const QString &pa
 
 void RepoTab::restoreFileExpansion() {
     QScopedValueRollback filling(m_fillingFiles, true);
-    const bool tree = m_fileModel->mode() == FileListModel::Tree;
+    const bool tree = m_fullTreeMode->isChecked();
     for (const QModelIndex &i : m_fileModel->allIndexes()) {
         bool expand = false;
         if (i.data(FileListModel::IsFolderRole).toBool()) {
@@ -1258,7 +1261,7 @@ void RepoTab::onFileNodeExpanded(const QModelIndex &idx, bool expanded) {
     if (m_fillingFiles) return;
     if (idx.data(FileListModel::IsFolderRole).toBool()) {
         const QString f = idx.data(FileListModel::FolderPathRole).toString();
-        if (m_fileModel->mode() == FileListModel::Tree) {
+        if (m_fullTreeMode->isChecked()) {
             if (expanded) m_treeExpanded.insert(f);
             else m_treeExpanded.remove(f);
         } else {
@@ -1292,12 +1295,12 @@ QModelIndex RepoTab::visibleFileIndex(QModelIndex idx) const {
 void RepoTab::onFileClicked(const QModelIndex &idx) {
     QString path = idx.data(FileListModel::PathRole).toString();
     if (idx.data(FileListModel::IsFolderRole).toBool()) {   // its first file
-        if (m_treeMode->isChecked()) return;
+        if (m_fullTreeMode->isChecked()) return;
         const QStringList files = m_fileModel->filesUnder(idx);
         if (files.isEmpty()) return;
         path = files.first();
     }
-    if (m_treeMode->isChecked()) {
+    if (m_fullTreeMode->isChecked()) {
         if (path.isEmpty()) return;
         QByteArray data = DiffEngine::fileContents(m_repo, m_selected, path);
         m_diff->showFileContents(path, QString::fromUtf8(data));
@@ -1646,7 +1649,7 @@ DiffView::ActionSet RepoTab::localActionSet() const {
 }
 
 void RepoTab::updateLocalUi() {
-    const DiffView::ActionSet set = m_treeMode->isChecked() ? DiffView::NoActions : localActionSet();
+    const DiffView::ActionSet set = m_fullTreeMode->isChecked() ? DiffView::NoActions : localActionSet();
     const bool any = !allLocalFiles().isEmpty();
     m_stageAllBtn->setVisible(set == DiffView::WorkdirActions && any);
     m_unstageAllBtn->setVisible(set == DiffView::IndexActions && any);

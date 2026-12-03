@@ -91,9 +91,9 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   context, ignore space change,
   line / markup words / color words, diff search (finds as you type; arrows or Ctrl-R / Ctrl-S for the
   previous / next match); the ⋯ menu wraps long lines and chooses how submodule changes are shown.
-- File list (a tree view) in three modes: *Flat* lists the changed files (scrolls to the file, tracks
-  the file on screen), *Grouped* puts them under a node per folder, *Tree* browses all files of the
-  commit in nested folders (file contents); each changed file has a status badge and its added /
+- File list (a tree view) in four modes: *Flat* lists the changed files (scrolls to the file, tracks
+  the file on screen), *Grouped* puts them under a node per folder, *Tree* under nested folders,
+  *Full tree* browses all files of the commit in nested folders (file contents); each changed file has a status badge and its added /
   removed line counts (with a five-block bar when the pane is wide enough); a submodule is a node
   that expands to its changed files.
 - Submodules: a commit that moves a submodule lists the submodule's commits in between

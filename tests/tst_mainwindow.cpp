@@ -104,6 +104,7 @@ private slots:
         QSettings().remove(QStringLiteral("session"));            // open tabs, recent repositories
         Settings::instance().showNearTags = true;
         Settings::instance().commitListMultiline = false;
+        Settings::instance().fileListMode = 0;                    // Flat
         repo = std::make_unique<test::TestRepo>();
         auto &r = *repo;
         r.commit("Initial commit", {{"README", "hello\n"}, {"src/main.c", "int main;\nint x = 1;\n"}});
@@ -216,12 +217,22 @@ private slots:
         QCOMPARE(fm->index(0, 0, src).data(FileListModel::NameRole).toString(), QStringLiteral("main.c"));
         QCOMPARE(fm->index(0, 0, src).data(FileListModel::PathRole).toString(), QStringLiteral("src/main.c"));
         shot(&w, QStringLiteral("12-grouped-files"));
+        // Tree: the changed files in nested folders, expanded.
+        child<QToolButton>(&w, "treeMode")->click();
+        QCOMPARE(fm->rowCount(), 2);   // Comments, src
+        src = fm->index(1, 0);
+        QCOMPARE(src.data(FileListModel::FolderPathRole).toString(), QStringLiteral("src"));
+        QVERIFY(files->isExpanded(src));
+        QCOMPARE(fm->rowCount(src), 1);
+        QCOMPARE(fm->index(0, 0, src).data(FileListModel::PathRole).toString(), QStringLiteral("src/main.c"));
+        QCOMPARE(fm->index(0, 0, src).data(FileListModel::StatusRole).toString(), QStringLiteral("M"));
+        QCOMPARE(fm->index(0, 0, src).data(FileListModel::AddedRole).toInt(), 1);
         child<QToolButton>(&w, "flatMode")->click();
         QCOMPARE(fm->rowCount(), 2);
         QCOMPARE(fm->index(1, 0).data(FileListModel::PathRole).toString(), QStringLiteral("src/main.c"));
 
-        // Tree mode: nested folders (folders first), collapsed.
-        child<QToolButton>(&w, "treeMode")->setChecked(true);
+        // Full tree mode: all files in nested folders (folders first), collapsed.
+        child<QToolButton>(&w, "fullTreeMode")->setChecked(true);
         QTRY_COMPARE(fm->index(1, 0).data(FileListModel::PathRole).toString(), QStringLiteral("README"));
         QCOMPARE(fm->rowCount(), 2);   // src/, README at that commit
         src = fm->index(0, 0);
@@ -297,6 +308,23 @@ private slots:
         QTRY_VERIFY(diffText(&w).contains("+Subproject commit " + s2));
         QCOMPARE(fileRows(), (QStringList{QString(), "lib/sub"}));
         QVERIFY(!fileModel->hasChildren(fileModel->indexOfPath("lib/sub")));
+
+        // Tree mode: the submodule under its folder, expanding to its files.
+        mode->setCurrentIndex(DiffOptions::SubmoduleLog);
+        QTRY_VERIFY(fileModel->hasChildren(fileModel->indexOfPath("lib/sub")));
+        for (QToolButton *b : w.findChildren<QToolButton *>("treeMode"))
+            if (b->isVisible()) b->click();
+        subIdx = fileModel->indexOfPath("lib/sub");
+        QCOMPARE(subIdx.parent(), fileModel->indexOfFolder("lib"));
+        files->expand(subIdx);
+        QTRY_VERIFY(diffText(&w).contains("+two"));
+        subIdx = fileModel->indexOfPath("lib/sub");
+        QVERIFY(files->isExpanded(subIdx));
+        QCOMPARE(fileModel->index(0, 0, subIdx).data(FileListModel::PathRole).toString(), QStringLiteral("lib/sub/x.c"));
+        files->collapse(subIdx);
+        QTRY_VERIFY(!diffText(&w).contains("+two"));
+        for (QToolButton *b : w.findChildren<QToolButton *>("flatMode"))
+            if (b->isVisible()) b->click();
         mode->setCurrentIndex(DiffOptions::SubmoduleLog);
 
         // The submodule opens in a tab of its own, at the commit asked for.
@@ -312,9 +340,9 @@ private slots:
         QCOMPARE(w.tabCount(), 2);
         QCOMPARE(w.currentTab(), t);
         QTRY_COMPARE(selectedId(t), s2);
-        // Tree mode lists the submodule's files.
+        // Full tree mode lists the submodule's files.
         w.setCurrentTab(0);
-        for (QToolButton *b : w.findChildren<QToolButton *>("treeMode"))
+        for (QToolButton *b : w.findChildren<QToolButton *>("fullTreeMode"))
             if (b->isVisible()) b->setChecked(true);
         QTRY_COMPARE(fileModel->filesUnder(QModelIndex()), (QStringList{"lib/sub/x.c", ".gitmodules", "main.c"}));
         QVERIFY(fileModel->indexOfFolder("lib/sub").parent() == fileModel->indexOfFolder("lib"));

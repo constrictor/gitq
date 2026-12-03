@@ -126,8 +126,9 @@ void FileListModel::rebuild() {
     std::function<void(Node *)> finish = [&](Node *p) {
         if (m_mode == Tree) {
             std::stable_sort(p->children.begin(), p->children.end(), [](const auto &a, const auto &b) {
-                const bool fa = a->kind == Node::Folder, fb = b->kind == Node::Folder;
-                if (fa != fb) return fa;
+                // "Comments" first, then folders, then files.
+                auto rank = [](const Node &n) { return n.kind == Node::Comments ? 0 : n.kind == Node::Folder ? 1 : 2; };
+                if (rank(*a) != rank(*b)) return rank(*a) < rank(*b);
                 return a->name.compare(b->name, Qt::CaseInsensitive) < 0;
             });
         }
