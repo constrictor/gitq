@@ -589,8 +589,17 @@ void RepoTab::buildUi() {
     connect(m_diff, &DiffView::fileActionRequested, this,
             [this](const QString &path, int action) { fileAction({path}, action); });
     connect(m_diff, &DiffView::hunkActionRequested, this, &RepoTab::hunkAction);
-    connect(m_fileDelegate, &FileListDelegate::rowActionClicked, this, [this](const QString &path) {
+    connect(m_fileDelegate, &FileListDelegate::rowActionClicked, this, [this](const QModelIndex &idx) {
         const int action = localActionSet() == DiffView::IndexActions ? DiffView::UnstageAction : DiffView::StageAction;
+        if (idx.data(FileListModel::IsFolderRole).toBool()) {
+            // A folder row: the selection if the row is part of it, otherwise the folder's files.
+            fileAction(m_files->selectionModel()->isSelected(idx)
+                           ? selectedFiles(QString())
+                           : folderFiles(idx.data(FileListModel::FolderPathRole).toString()),
+                       action);
+            return;
+        }
+        const QString path = idx.data(FileListModel::PathRole).toString();
         if (m_diff->fileActions(path) & action) fileAction(selectedFiles(path), action);
     });
     connect(m_stageAllBtn, &QToolButton::clicked, this, [this] { fileAction(allLocalFiles(), DiffView::StageAction); });

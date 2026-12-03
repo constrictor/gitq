@@ -389,6 +389,41 @@ private slots:
         Settings::instance().fileListMode = 0;
     }
 
+    void folderRowButton() {
+        // The Stage / Unstage button of a folder row acts on every file in the folder.
+        test::TestRepo r;
+        r.commit("init", {{"a/x.txt", "x\n"}, {"a/y.txt", "y\n"}, {"b/z.txt", "z\n"}});
+        r.write("a/x.txt", "x2\n");
+        r.write("a/y.txt", "y2\n");
+        r.write("b/z.txt", "z2\n");
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        auto *list = child<QTreeView>(&w, "commitList");
+        list->setCurrentIndex(model(&w)->index(0, 0));
+        QTRY_COMPARE(diffFiles(&w).size(), 3);
+        auto *files = child<QTreeView>(&w, "fileList");
+        auto *fm = qobject_cast<FileListModel *>(files->model());
+        child<QToolButton>(&w, "groupedMode")->click();
+        QTRY_VERIFY(fm->indexOfFolder("a").isValid());
+        auto clickButton = [&](const QString &folder) {
+            const QRect rect = files->visualRect(fm->indexOfFolder(folder));
+            QTest::mouseClick(files->viewport(), Qt::LeftButton, {}, QPoint(rect.right() - 12, rect.center().y()));
+        };
+        clickButton(QStringLiteral("a"));
+        QTRY_COMPARE(r.git({"diff", "--cached", "--name-only"}).trimmed(), QStringLiteral("a/x.txt\na/y.txt"));
+
+        // The staged row: Unstage the folder again.
+        QTRY_VERIFY(model(&w)->rowOf(Oid::indexId()) >= 0);
+        list->setCurrentIndex(model(&w)->index(model(&w)->rowOf(Oid::indexId()), 0));
+        QTRY_COMPARE(child<DiffView>(&w, "diffView")->actionSet(), DiffView::IndexActions);
+        QTRY_VERIFY(fm->indexOfFolder("a").isValid());
+        clickButton(QStringLiteral("a"));
+        QTRY_VERIFY(r.git({"diff", "--cached", "--name-only"}).trimmed().isEmpty());
+        Settings::instance().fileListMode = 0;
+    }
+
     void keyBindings() {
         MainWindow w(repo->path(), {});
         w.resize(1200, 900);

@@ -19,8 +19,8 @@ QSize FileListDelegate::sizeHint(const QStyleOptionViewItem &opt, const QModelIn
 QString FileListDelegate::buttonText() const { return m_action == StageRow ? tr("Stage") : tr("Unstage"); }
 
 QRectF FileListDelegate::buttonRect(const QStyleOptionViewItem &opt, const QModelIndex &idx) const {
-    if (m_action == NoRowAction || idx.data(FileListModel::PathRole).toString().isEmpty() ||
-        idx.data(FileListModel::IsFolderRole).toBool())
+    if (m_action == NoRowAction ||
+        (idx.data(FileListModel::PathRole).toString().isEmpty() && !idx.data(FileListModel::IsFolderRole).toBool()))
         return {};
     QFont small = opt.font;
     if (small.pointSizeF() > 0) small.setPointSizeF(small.pointSizeF() * 0.85);
@@ -37,11 +37,31 @@ bool FileListDelegate::editorEvent(QEvent *e, QAbstractItemModel *model, const Q
         auto *me = static_cast<QMouseEvent *>(e);
         const QRectF b = buttonRect(opt, idx);
         if (me->button() == Qt::LeftButton && !b.isNull() && b.contains(me->position())) {
-            if (e->type() == QEvent::MouseButtonRelease) emit rowActionClicked(idx.data(FileListModel::PathRole).toString());
+            if (e->type() == QEvent::MouseButtonRelease) emit rowActionClicked(idx);
             return true;   // the click doesn't select the row
         }
     }
     return QStyledItemDelegate::editorEvent(e, model, opt, idx);
+}
+
+double FileListDelegate::paintButton(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &idx,
+                                     const QColor &fg, const QColor &bg, double right) const {
+    if (!(opt.state & QStyle::State_MouseOver)) return right;
+    const QRectF b = buttonRect(opt, idx);
+    if (b.isNull()) return right;
+    QFont small = opt.font;
+    if (small.pointSizeF() > 0) small.setPointSizeF(small.pointSizeF() * 0.85);
+    p->save();
+    p->setRenderHint(QPainter::Antialiasing, true);
+    p->setPen(Settings::mix(bg, fg, 0.3));
+    p->setBrush(Settings::mix(bg, fg, 0.08));
+    const QRectF br = b.adjusted(0.5, 0.5, -0.5, -0.5);
+    p->drawRoundedRect(br, br.height() * 0.3, br.height() * 0.3);
+    p->setFont(small);
+    p->setPen(fg);
+    p->drawText(b, Qt::AlignCenter, buttonText());
+    p->restore();
+    return b.left() - 8;
 }
 
 void FileListDelegate::paint(QPainter *p, const QStyleOptionViewItem &optIn, const QModelIndex &idx) const {
@@ -78,6 +98,7 @@ void FileListDelegate::paint(QPainter *p, const QStyleOptionViewItem &optIn, con
         const double s = fm.height() * 0.9;
         drawGlyph(p, Glyph::Folder, QRectF(x, cy - s / 2, s, s), dim);
         x += s + 6;
+        right = paintButton(p, opt, idx, fg, bg, right);
         QFont bold = opt.font;
         bold.setBold(true);
         p->setFont(bold);
@@ -98,23 +119,7 @@ void FileListDelegate::paint(QPainter *p, const QStyleOptionViewItem &optIn, con
     }
 
     // The row button, on the row under the mouse.
-    if (opt.state & QStyle::State_MouseOver) {
-        const QRectF b = buttonRect(opt, idx);
-        if (!b.isNull()) {
-            QFont small = opt.font;
-            if (small.pointSizeF() > 0) small.setPointSizeF(small.pointSizeF() * 0.85);
-            p->setRenderHint(QPainter::Antialiasing, true);
-            p->setPen(Settings::mix(bg, fg, 0.3));
-            p->setBrush(Settings::mix(bg, fg, 0.08));
-            const QRectF br = b.adjusted(0.5, 0.5, -0.5, -0.5);
-            p->drawRoundedRect(br, br.height() * 0.3, br.height() * 0.3);
-            p->setFont(small);
-            p->setPen(fg);
-            p->drawText(b, Qt::AlignCenter, buttonText());
-            p->setFont(opt.font);
-            right = b.left() - 8;
-        }
-    }
+    right = paintButton(p, opt, idx, fg, bg, right);
 
     // Line counts on the right.
     const int added = idx.data(FileListModel::AddedRole).toInt(), removed = idx.data(FileListModel::RemovedRole).toInt();

@@ -29,7 +29,9 @@ turns this off (gitk's behaviour).
 - **Hunks**: each `@@` line has **Stage hunk** and **Discard hunk** (unstaged row) or **Unstage
   hunk** (staged row).
 - The **diff context menu** offers the same for the hunk and the file under the mouse.
-- **Files pane**: the row under the mouse has a **Stage** / **Unstage** button. Several files (or a
+- **Files pane**: the row under the mouse has a **Stage** / **Unstage** button. On a folder row
+  (when grouped by folder) it acts on every file in the folder, or on the whole selection if the
+  folder row is selected. Several files (or a
   folder row, when grouped by folder) can be selected and staged, unstaged, discarded or deleted
   together from the context menu. **Stage all** / **Unstage all** in the pane's tool bar act on
   every file listed.
