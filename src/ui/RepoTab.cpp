@@ -576,6 +576,10 @@ void RepoTab::buildUi() {
     connect(m_diff, &DiffView::fileAtTopChanged, this, [this](const QString &path) {
         if (!changesMode()) return;
         const QModelIndex i = visibleFileIndex(path.isEmpty() ? m_fileModel->commentsIndex() : m_fileModel->indexOfPath(path));
+        // Already covered by the selection (the file itself, or a folder / submodule node holding
+        // it, e.g. the folder just clicked): leave the selection alone.
+        for (QModelIndex a = i; a.isValid(); a = a.parent())
+            if (m_files->selectionModel()->isSelected(a)) return;
         if (i.isValid()) {
             QSignalBlocker b(m_files->selectionModel());
             m_files->setCurrentIndex(i);

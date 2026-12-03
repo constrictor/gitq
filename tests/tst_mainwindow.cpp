@@ -217,6 +217,15 @@ private slots:
         QCOMPARE(fm->index(0, 0, src).data(FileListModel::NameRole).toString(), QStringLiteral("main.c"));
         QCOMPARE(fm->index(0, 0, src).data(FileListModel::PathRole).toString(), QStringLiteral("src/main.c"));
         shot(&w, QStringLiteral("12-grouped-files"));
+        // Clicking a folder keeps it selected while the diff shows its first file.
+        QTest::mouseClick(files->viewport(), Qt::LeftButton, {}, files->visualRect(src).center());
+        QVERIFY(files->selectionModel()->isSelected(src));
+        emit child<DiffView>(&w, "diffView")->fileAtTopChanged(QStringLiteral("src/main.c"));
+        QVERIFY(files->selectionModel()->isSelected(src));
+        QCOMPARE(files->currentIndex(), src);
+        // A file outside the selection on top: it gets selected.
+        emit child<DiffView>(&w, "diffView")->fileAtTopChanged(QString());
+        QCOMPARE(files->currentIndex(), fm->index(0, 0));
         // Tree: the changed files in nested folders, expanded.
         child<QToolButton>(&w, "treeMode")->click();
         QCOMPARE(fm->rowCount(), 2);   // Comments, src
