@@ -361,6 +361,34 @@ private slots:
         Settings::instance().submoduleDiff = DiffOptions::SubmoduleLog;
     }
 
+    void folderClicksKeepSelection() {
+        // Folders whose files don't fit on screen: clicking one after another selects each.
+        test::TestRepo r;
+        QByteArray text;
+        for (int i = 0; i < 80; ++i) text += "line " + QByteArray::number(i) + "\n";
+        r.commit("init", {{"a/x.txt", "a\n"}, {"b/x.txt", "b\n"}, {"c/x.txt", "c\n"}});
+        r.commit("long", {{"a/x.txt", text}, {"b/x.txt", text}, {"c/x.txt", text}});
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        auto *files = child<QTreeView>(&w, "fileList");
+        auto *fm = qobject_cast<FileListModel *>(files->model());
+        child<QToolButton>(&w, "groupedMode")->click();
+        QTRY_VERIFY(fm->indexOfFolder("c").isValid());
+        for (const QString f : {"b", "a", "c", "b"}) {
+            const QModelIndex idx = fm->indexOfFolder(f);
+            QTest::mouseClick(files->viewport(), Qt::LeftButton, {}, files->visualRect(idx).center());
+            QTest::qWait(50);
+            QCOMPARE(files->currentIndex(), idx);
+            QCOMPARE(files->selectionModel()->selectedRows(), QModelIndexList{idx});
+        }
+        // Scrolling the diff by hand still moves the selection.
+        child<DiffView>(&w, "diffView")->scrollToTop();
+        QCOMPARE(files->currentIndex(), fm->commentsIndex());
+        Settings::instance().fileListMode = 0;
+    }
+
     void keyBindings() {
         MainWindow w(repo->path(), {});
         w.resize(1200, 900);

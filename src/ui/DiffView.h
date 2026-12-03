@@ -262,6 +262,7 @@ private:
     QString m_searchText;
     FindSpec m_findSpec;
     QString m_lastTopFile;
+    bool m_quietScroll = false;   // scrolling in steps: report the file on top once done
     QTextCursor m_currentSearchHit;
 };
 

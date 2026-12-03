@@ -287,6 +287,7 @@ private:
     QStringList m_onlyFiles, m_onlyOrder;
     QString m_onlyKey;
     bool m_fillingFiles = false;   // the file list is being refilled: not a selection by the user
+    bool m_scrollingFromList = false;   // the diff scrolls to what the file list selected: keep the selection
     bool onlySelectedActive() const;
     QString diffKey() const;
     // Picks the files to show of `diff` (updating m_onlyFiles), returns the diff to display.

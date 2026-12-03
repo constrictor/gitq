@@ -574,7 +574,7 @@ void RepoTab::buildUi() {
     });
     connect(m_diff, &DiffView::submoduleOpenRequested, this, &RepoTab::openSubmodule);
     connect(m_diff, &DiffView::fileAtTopChanged, this, [this](const QString &path) {
-        if (!changesMode()) return;
+        if (!changesMode() || m_scrollingFromList) return;
         const QModelIndex i = visibleFileIndex(path.isEmpty() ? m_fileModel->commentsIndex() : m_fileModel->indexOfPath(path));
         // Already covered by the selection (the file itself, or a folder / submodule node holding
         // it, e.g. the folder just clicked): leave the selection alone.
@@ -1130,6 +1130,7 @@ void RepoTab::onFileSelectionChanged() {
     if (m_fillingFiles || !onlySelectedActive()) return;
     m_onlyFiles = selectedFiles(QString());
     m_onlyKey = diffKey();
+    QScopedValueRollback scrolling(m_scrollingFromList, true);
     m_diff->replaceDiff(onlySelectedDiff(m_lastDiff));
     if (!m_onlyFiles.isEmpty()) m_diff->scrollToFile(m_onlyFiles.first());
 }
@@ -1310,6 +1311,7 @@ void RepoTab::onFileClicked(const QModelIndex &idx) {
         m_diff->showFileContents(path, QString::fromUtf8(data));
         return;
     }
+    QScopedValueRollback scrolling(m_scrollingFromList, true);
     if (path.isEmpty()) m_diff->scrollToTop();
     else m_diff->scrollToFile(path);
 }

@@ -5,6 +5,7 @@
 #include "ui/Glyphs.h"
 #include "ui/Syntax.h"
 
+#include <QScopedValueRollback>
 #include <QApplication>
 #include <cmath>
 #include <QClipboard>
@@ -1563,10 +1564,15 @@ void DiffView::scrollToFile(const QString &path) {
     for (auto it = m_fileStarts.cbegin(); it != m_fileStarts.cend(); ++it) {
         if (it.value().path != path) continue;
         QTextBlock b = document()->findBlockByNumber(it.key());
-        verticalScrollBar()->setValue(verticalScrollBar()->maximum());
-        QTextCursor c(b);
-        setTextCursor(c);
-        ensureCursorVisible();
+        {
+            // To the end first so that the file ends up at the top: not a file on top to report.
+            QScopedValueRollback quiet(m_quietScroll, true);
+            verticalScrollBar()->setValue(verticalScrollBar()->maximum());
+            QTextCursor c(b);
+            setTextCursor(c);
+            ensureCursorVisible();
+        }
+        onScroll();
         return;
     }
 }
@@ -1631,6 +1637,7 @@ QString DiffView::fileAtTop() const {
 
 void DiffView::onScroll() {
     viewport()->update();   // the sticky header must not be scrolled along with the text
+    if (m_quietScroll) return;
     QString f = fileAtTop();
     if (f != m_lastTopFile) {
         m_lastTopFile = f;
