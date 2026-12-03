@@ -93,13 +93,17 @@ gitq fills the gap with a fast, focused history browser that:
   modes, syntax highlighting, and views of the old or new file version. Merge commits show a combined diff.
 - Search within the diff.
 - Submodule changes: the submodule's commits between the two recorded commits, and optionally its
-  file changes shown inline as files under the submodule's path; opening the submodule in its own tab.
+  file changes shown inline as files under the submodule's path (by expanding the submodule's node
+  in the file list); opening the submodule in its own tab.
 
 ### 6.4 File list
 
-- Patch mode: lists files changed by the commit with their status and line counts, and keeps the
-  selection in sync with the diff position. Files can be grouped by folder.
-- Tree mode: browse the commit's tree and view file contents.
+A tree view in three modes:
+
+- Flat mode: lists files changed by the commit with their status and line counts, and keeps the
+  selection in sync with the diff position. Submodules are nodes that expand to their changed files.
+- Grouped mode: the same, with the files under a node per folder.
+- Tree mode: browse the commit's tree in nested folders and view file contents.
 
 ### 6.5 Search and views
 

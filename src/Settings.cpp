@@ -143,7 +143,7 @@ void Settings::load() {
     wrapDiff = q.value(QStringLiteral("wrapDiff"), wrapDiff).toBool();
     syntaxHighlighting = q.value(QStringLiteral("syntaxHighlighting"), syntaxHighlighting).toBool();
     sideBySide = q.value(QStringLiteral("sideBySide"), sideBySide).toBool();
-    groupFiles = q.value(QStringLiteral("groupFiles"), groupFiles).toBool();
+    fileListMode = q.value(QStringLiteral("fileListMode"), q.value(QStringLiteral("groupFiles"), false).toBool() ? 1 : 0).toInt();
     diffContext = q.value(QStringLiteral("diffContext"), diffContext).toInt();
     ignoreSpace = q.value(QStringLiteral("ignoreSpace"), ignoreSpace).toBool();
     onlySelectedFiles = q.value(QStringLiteral("onlySelectedFiles"), onlySelectedFiles).toBool();
@@ -217,7 +217,8 @@ void Settings::save() const {
     q.setValue(QStringLiteral("wrapDiff"), wrapDiff);
     q.setValue(QStringLiteral("syntaxHighlighting"), syntaxHighlighting);
     q.setValue(QStringLiteral("sideBySide"), sideBySide);
-    q.setValue(QStringLiteral("groupFiles"), groupFiles);
+    q.setValue(QStringLiteral("fileListMode"), fileListMode);
+    q.remove(QStringLiteral("groupFiles"));
     q.setValue(QStringLiteral("diffContext"), diffContext);
     q.setValue(QStringLiteral("ignoreSpace"), ignoreSpace);
     q.setValue(QStringLiteral("onlySelectedFiles"), onlySelectedFiles);

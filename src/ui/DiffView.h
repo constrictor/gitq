@@ -61,8 +61,6 @@ public:
     // word diff choice doesn't apply). Takes effect with the next appendDiff().
     void setSideBySide(bool on);
     bool sideBySide() const { return m_sideBySide; }
-    // Whether submodule entries offer to show / hide their files (DiffOptions::SubmoduleLog).
-    void setSubmoduleToggles(bool on) { m_submoduleToggles = on; }
     // Whether the next showHeader() shows the commit message below the card ("Selected files only"
     // leaves it out: the files' diffs are what is wanted).
     void setShowMessage(bool on) { m_showMessage = on; }
@@ -118,8 +116,6 @@ public:
 
 signals:
     void commitLinkActivated(const gitq::Oid &id);
-    // Show / hide the file changes of the submodule at `path`.
-    void submoduleToggled(const QString &path);
     // Open the submodule at `path` in a tab, at `commit` (null: the commit it was changed to).
     void submoduleOpenRequested(const QString &path, const gitq::Oid &commit);
     void fileAtTopChanged(const QString &path);
@@ -235,7 +231,6 @@ private:
     bool m_hasResult = false;
     QTimer *m_resplitTimer = nullptr;
     WordMode m_wordMode = LineDiff;
-    bool m_submoduleToggles = false;
     ActionSet m_actionSet = NoActions;
     bool m_hunkActionsOn = false;
     int m_curHunk = -1;                     // while rendering: hunk the body lines belong to

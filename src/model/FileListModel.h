@@ -1,55 +1,82 @@
-// The file list to the right of the diff (gitk's "Patch" / "Tree" list). Optionally grouped by
-// folder: a row for each folder, followed by its files.
+// The file list to the right of the diff, as a tree:
+// - Flat: the files the commit changes, one row each; a submodule is a node holding its own changed files.
+// - Grouped: the same, with a node for each folder holding the files directly in it.
+// - Tree: all files of the commit, under nested folder nodes.
 #pragma once
 
-#include <QAbstractListModel>
+#include <QAbstractItemModel>
+#include <QHash>
 #include <QSet>
 #include <QStringList>
 
+#include <memory>
+#include <vector>
+
 namespace gitq {
 
-class FileListModel : public QAbstractListModel {
+class FileListModel : public QAbstractItemModel {
     Q_OBJECT
 public:
     enum Role {
-        PathRole = Qt::UserRole + 1,
+        PathRole = Qt::UserRole + 1,   // a file's or submodule's path (empty for "Comments" and folders)
         IsCommentsRole,
         StatusRole,
-        IsFolderRole,   // a folder row (grouped)
+        IsFolderRole,   // a folder node
         AddedRole,      // lines added, -1 if unknown
         RemovedRole,    // lines removed, -1 if unknown
         BinaryRole,
-        NameRole,       // what to show: the path, or the file name under its folder when grouped
+        NameRole,       // what to show: the path relative to its parent node, or the name
+        IsSubmoduleRole,
+        ExpandableRole,   // a submodule whose file changes can be shown
+        FolderPathRole,   // a folder node's path
     };
 
+    enum Mode { Flat, Grouped, Tree };
+
     struct Entry {
-        QString path;       // empty for the "Comments" entry and folder rows
-        QChar status;       // A/M/D/R... in patch mode, null in tree mode
+        QString path;       // empty for the "Comments" entry
+        QChar status;       // A/M/D/R... for changes, null in tree mode
         int added = -1, removed = -1;
         bool binary = false;
-        QString folder;     // folder rows: the folder's path
+        QString inSubmodule;      // innermost submodule containing the file (empty: none)
+        bool submodule = false;   // the entry is a submodule
+        bool expandable = false;  // ... whose file changes can be shown
     };
 
     explicit FileListModel(QObject *parent = nullptr);
+    ~FileListModel() override;
 
     void setEntries(const QList<Entry> &entries, bool withComments);
-    void setGrouped(bool on);
-    bool grouped() const { return m_grouped; }
+    void setMode(Mode m);
+    Mode mode() const { return m_mode; }
     void setHighlightedPaths(const QSet<QString> &paths);
-    // The rows shown (including the "Comments" row and folder rows).
-    const QList<Entry> &entries() const { return m_rows; }
-    int rowOfPath(const QString &path) const;
 
+    QModelIndex indexOfPath(const QString &path) const;      // a file or submodule
+    QModelIndex indexOfFolder(const QString &path) const;    // a folder node
+    QModelIndex commentsIndex() const;
+    // The paths of the files (not submodules) under `idx`, in order.
+    QStringList filesUnder(const QModelIndex &idx) const;
+    // Every node, depth first.
+    QList<QModelIndex> allIndexes() const;
+
+    QModelIndex index(int row, int column, const QModelIndex &parent = {}) const override;
+    QModelIndex parent(const QModelIndex &child) const override;
     int rowCount(const QModelIndex &parent = {}) const override;
+    int columnCount(const QModelIndex &parent = {}) const override;
+    bool hasChildren(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
 
 private:
+    struct Node;
     void rebuild();
+    Node *nodeOf(const QModelIndex &idx) const;
+    QModelIndex indexOf(const Node *n) const;
 
     QList<Entry> m_files;   // as given
     bool m_withComments = false;
-    bool m_grouped = false;
-    QList<Entry> m_rows;
+    Mode m_mode = Flat;
+    std::unique_ptr<Node> m_root;
+    QHash<QString, Node *> m_byPath, m_byFolder;
     QSet<QString> m_highlighted;
 };
 

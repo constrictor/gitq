@@ -199,25 +199,39 @@ private slots:
         child<Choice>(&w, "wordDiff")->setCurrentIndex(0);
         QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+int x = 3;")));
 
-        // Patch mode: line counts per file; grouped by folder, a row for each folder.
-        auto *files = child<QListView>(&w, "fileList");
-        QTRY_COMPARE(files->model()->rowCount(), 2);   // Comments, src/main.c
-        QCOMPARE(files->model()->index(1, 0).data(FileListModel::AddedRole).toInt(), 1);
-        QCOMPARE(files->model()->index(1, 0).data(FileListModel::RemovedRole).toInt(), 1);
-        child<QToolButton>(&w, "groupFiles")->click();
-        QCOMPARE(files->model()->rowCount(), 3);
-        QVERIFY(files->model()->index(1, 0).data(FileListModel::IsFolderRole).toBool());
-        QCOMPARE(files->model()->index(1, 0).data(FileListModel::NameRole).toString(), QStringLiteral("src/"));
-        QCOMPARE(files->model()->index(2, 0).data(FileListModel::NameRole).toString(), QStringLiteral("main.c"));
+        // Flat mode: line counts per file; Grouped: a node for each folder.
+        auto *files = child<QTreeView>(&w, "fileList");
+        QAbstractItemModel *fm = files->model();
+        QTRY_COMPARE(fm->rowCount(), 2);   // Comments, src/main.c
+        QCOMPARE(fm->index(1, 0).data(FileListModel::NameRole).toString(), QStringLiteral("src/main.c"));
+        QCOMPARE(fm->index(1, 0).data(FileListModel::AddedRole).toInt(), 1);
+        QCOMPARE(fm->index(1, 0).data(FileListModel::RemovedRole).toInt(), 1);
+        child<QToolButton>(&w, "groupedMode")->click();
+        QCOMPARE(fm->rowCount(), 2);   // Comments, src/
+        QModelIndex src = fm->index(1, 0);
+        QVERIFY(src.data(FileListModel::IsFolderRole).toBool());
+        QCOMPARE(src.data(FileListModel::NameRole).toString(), QStringLiteral("src/"));
+        QVERIFY(files->isExpanded(src));
+        QCOMPARE(fm->rowCount(src), 1);
+        QCOMPARE(fm->index(0, 0, src).data(FileListModel::NameRole).toString(), QStringLiteral("main.c"));
+        QCOMPARE(fm->index(0, 0, src).data(FileListModel::PathRole).toString(), QStringLiteral("src/main.c"));
         shot(&w, QStringLiteral("12-grouped-files"));
-        child<QToolButton>(&w, "groupFiles")->click();
-        QCOMPARE(files->model()->rowCount(), 2);
+        child<QToolButton>(&w, "flatMode")->click();
+        QCOMPARE(fm->rowCount(), 2);
+        QCOMPARE(fm->index(1, 0).data(FileListModel::PathRole).toString(), QStringLiteral("src/main.c"));
 
+        // Tree mode: nested folders (folders first), collapsed.
         child<QToolButton>(&w, "treeMode")->setChecked(true);
-        QTRY_COMPARE(files->model()->index(0, 0).data(FileListModel::PathRole).toString(), QStringLiteral("README"));
-        QCOMPARE(files->model()->rowCount(), 2);   // README, src/main.c at that commit
-        QModelIndex idx = files->model()->index(1, 0);
+        QTRY_COMPARE(fm->index(1, 0).data(FileListModel::PathRole).toString(), QStringLiteral("README"));
+        QCOMPARE(fm->rowCount(), 2);   // src/, README at that commit
+        src = fm->index(0, 0);
+        QCOMPARE(src.data(FileListModel::FolderPathRole).toString(), QStringLiteral("src"));
+        QCOMPARE(src.data(FileListModel::NameRole).toString(), QStringLiteral("src"));
+        QVERIFY(!files->isExpanded(src));
+        files->expand(src);
+        QModelIndex idx = fm->index(0, 0, src);
         QCOMPARE(idx.data(FileListModel::PathRole).toString(), QStringLiteral("src/main.c"));
+        QCOMPARE(idx.data(FileListModel::NameRole).toString(), QStringLiteral("main.c"));
         emit files->clicked(idx);
         QTRY_VERIFY(diffText(&w).contains(QStringLiteral("int x = 3;")));
         shot(&w, QStringLiteral("04-tree"));
@@ -238,7 +252,8 @@ private slots:
         w.show();
         waitLoaded(&w);
         auto *diff = child<DiffView>(&w, "diffView");
-        auto *files = child<QListView>(&w, "fileList");
+        auto *files = child<QTreeView>(&w, "fileList");
+        auto *fileModel = qobject_cast<FileListModel *>(files->model());
         auto fileRows = [files] {
             QStringList out;
             for (int i = 0; i < files->model()->rowCount(); ++i)
@@ -246,29 +261,42 @@ private slots:
             return out;
         };
 
-        // Commits: the submodule's commits in between; its files on request.
+        // Commits: the submodule's commits in between; its files when its node is expanded.
         auto *mode = child<Choice>(&w, "submoduleMode");
         mode->setCurrentIndex(DiffOptions::SubmoduleLog);
         QTRY_VERIFY(diffText(&w).contains("Submodule lib/sub " + s1.left(7) + ".." + s2.left(7)));
         QVERIFY(diffText(&w).contains("  > " + s2.left(7) + " Change x in sub"));
-        QVERIFY(diffText(&w).contains("[show files]"));
+        QVERIFY(!diffText(&w).contains("[show files]"));
         QCOMPARE(fileRows(), (QStringList{QString(), "lib/sub"}));
-        emit diff->submoduleToggled("lib/sub");
+        QModelIndex subIdx = fileModel->indexOfPath("lib/sub");
+        QVERIFY(subIdx.data(FileListModel::IsSubmoduleRole).toBool());
+        QVERIFY(fileModel->hasChildren(subIdx));
+        QVERIFY(!files->isExpanded(subIdx));
+        files->expand(subIdx);
         QTRY_VERIFY(diffText(&w).contains("+two"));
         QVERIFY(diffFiles(&w).contains("lib/sub/x.c"));
-        QVERIFY(diffText(&w).contains("[hide files]"));
-        QCOMPARE(fileRows(), (QStringList{QString(), "lib/sub", "lib/sub/x.c"}));
+        QCOMPARE(fileRows(), (QStringList{QString(), "lib/sub"}));   // the file is under the submodule
+        subIdx = fileModel->indexOfPath("lib/sub");
+        QVERIFY(files->isExpanded(subIdx));
+        QCOMPARE(fileModel->rowCount(subIdx), 1);
+        QCOMPARE(fileModel->index(0, 0, subIdx).data(FileListModel::PathRole).toString(), QStringLiteral("lib/sub/x.c"));
+        QCOMPARE(fileModel->index(0, 0, subIdx).data(FileListModel::NameRole).toString(), QStringLiteral("x.c"));
         shot(&w, QStringLiteral("09-submodule"));
-        emit diff->submoduleToggled("lib/sub");
+        files->collapse(subIdx);
         QTRY_VERIFY(!diffText(&w).contains("+two"));
+        QVERIFY(!files->isExpanded(fileModel->indexOfPath("lib/sub")));
 
-        // Full diff: every submodule's files; Summary: git's lines.
+        // Full diff: every submodule's files; collapsing the node only folds it. Summary: git's lines.
         mode->setCurrentIndex(DiffOptions::SubmoduleDiff);
         QTRY_VERIFY(diffText(&w).contains("+two"));
-        QVERIFY(!diffText(&w).contains("[hide files]"));
+        subIdx = fileModel->indexOfPath("lib/sub");
+        QVERIFY(files->isExpanded(subIdx));
+        files->collapse(subIdx);
+        QVERIFY(diffText(&w).contains("+two"));
         mode->setCurrentIndex(DiffOptions::SubmoduleSummary);
         QTRY_VERIFY(diffText(&w).contains("+Subproject commit " + s2));
         QCOMPARE(fileRows(), (QStringList{QString(), "lib/sub"}));
+        QVERIFY(!fileModel->hasChildren(fileModel->indexOfPath("lib/sub")));
         mode->setCurrentIndex(DiffOptions::SubmoduleLog);
 
         // The submodule opens in a tab of its own, at the commit asked for.
@@ -288,8 +316,9 @@ private slots:
         w.setCurrentTab(0);
         for (QToolButton *b : w.findChildren<QToolButton *>("treeMode"))
             if (b->isVisible()) b->setChecked(true);
-        QTRY_COMPARE(fileRows(), (QStringList{".gitmodules", "lib/sub/x.c", "main.c"}));
-        emit files->clicked(files->model()->index(1, 0));
+        QTRY_COMPARE(fileModel->filesUnder(QModelIndex()), (QStringList{"lib/sub/x.c", ".gitmodules", "main.c"}));
+        QVERIFY(fileModel->indexOfFolder("lib/sub").parent() == fileModel->indexOfFolder("lib"));
+        emit files->clicked(fileModel->indexOfPath("lib/sub/x.c"));
         QTRY_VERIFY(diffText(&w).contains("two"));
 
         Settings::instance().submoduleDiff = DiffOptions::SubmoduleLog;
@@ -519,7 +548,7 @@ private slots:
         child<QTreeView>(&w, "commitList")->setCurrentIndex(model(&w)->index(0, 0));
         QTRY_COMPARE(diffFiles(&w), QStringList({a, b, c}));
         auto *diff = child<DiffView>(&w, "diffView");
-        auto *files = child<QListView>(&w, "fileList");
+        auto *files = child<QTreeView>(&w, "fileList");
         auto *fileModel = qobject_cast<FileListModel *>(files->model());
         auto selectedPaths = [&] {
             QStringList out;
@@ -530,7 +559,7 @@ private slots:
         // Nothing selected: everything. Select b.txt: only it.
         child<QCheckBox>(&w, "onlySelectedFiles")->setChecked(true);
         QCOMPARE(diffFiles(&w), QStringList({a, b, c}));
-        files->selectionModel()->setCurrentIndex(fileModel->index(fileModel->rowOfPath(b)), QItemSelectionModel::ClearAndSelect);
+        files->selectionModel()->setCurrentIndex(fileModel->indexOfPath(b), QItemSelectionModel::ClearAndSelect);
         QCOMPARE(diffFiles(&w), QStringList({b}));
 
         // Staging one of its hunks keeps it shown (the index row appears: a reload).

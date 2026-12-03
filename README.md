@@ -91,12 +91,14 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   context, ignore space change,
   line / markup words / color words, diff search (finds as you type; arrows or Ctrl-R / Ctrl-S for the
   previous / next match); the ⋯ menu wraps long lines and chooses how submodule changes are shown.
-- File list: Patch mode (scrolls to the file, tracks the file on screen) and Tree mode (file contents);
-  each file has a status badge and its added / removed line counts (with a five-block bar when the
-  pane is wide enough); the folder button groups the files under a row per folder.
+- File list (a tree view) in three modes: *Flat* lists the changed files (scrolls to the file, tracks
+  the file on screen), *Grouped* puts them under a node per folder, *Tree* browses all files of the
+  commit in nested folders (file contents); each changed file has a status badge and its added /
+  removed line counts (with a five-block bar when the pane is wide enough); a submodule is a node
+  that expands to its changed files.
 - Submodules: a commit that moves a submodule lists the submodule's commits in between
-  (⋯ ▸ Submodule changes: *Commits in between*, the default); *[show files]* adds its file changes to the diff and file list
-  as ordinary files under the submodule's path, *Full diff* does that for every submodule, *Summary*
+  (⋯ ▸ Submodule changes: *Commits in between*, the default); expanding its node in the file list adds
+  its file changes to the diff as ordinary files under the submodule's path (collapsing takes them out), *Full diff* does that for every submodule, *Summary*
   shows git's `Subproject commit` lines. Works for nested submodules and local changes inside them.
   Commit ids in the list and *[open in tab]* open the submodule in a tab of its own; blame, line
   origin, external diff and Tree mode reach into submodules; a path inside a submodule matches the

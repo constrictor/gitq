@@ -88,12 +88,7 @@ void FileListDelegate::paint(QPainter *p, const QStyleOptionViewItem &optIn, con
         return;
     }
 
-    const QString path = idx.data(FileListModel::PathRole).toString();
-    const auto *model = qobject_cast<const FileListModel *>(idx.model());
-    const bool grouped = model && model->grouped();
-    if (grouped && path.contains(QLatin1Char('/'))) x += fm.height();   // under its folder row
-
-    // Status badge (patch mode).
+    // Status badge (changes).
     const QString status = idx.data(FileListModel::StatusRole).toString();
     if (!status.isEmpty()) {
         const double s = fm.height() - 1;

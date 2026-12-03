@@ -1,5 +1,4 @@
-// Paints the file list's rows: a status badge, the path (directory dimmed) or, grouped by folder,
-// the file name under its folder row, and the added / removed line counts with a small bar. For
+// Paints the file list's rows: a status badge, the name (its directory part dimmed), and the added / removed line counts with a small bar. For
 // local changes, the row under the mouse gets a Stage / Unstage button.
 #pragma once
 

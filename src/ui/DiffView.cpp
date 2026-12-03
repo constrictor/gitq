@@ -1457,10 +1457,6 @@ void DiffView::renderSubmodule(const SubmoduleChange &s) {
         if (s.newIsWorkdir) cur.insertText(tr(" + work tree"), plain);
         if (!s.removed.isEmpty()) cur.insertText(tr(" (rewind)"), plain);
     }
-    if (m_submoduleToggles && s.expandable) {
-        cur.insertText(QStringLiteral("   "), plain);
-        appendLinkTo(cur, s.expanded ? tr("[hide files]") : tr("[show files]"), QStringLiteral("subtoggle:") + path);
-    }
     if (available) {
         cur.insertText(QStringLiteral("   "), plain);
         appendLinkTo(cur, tr("[open in tab]"), QStringLiteral("subcommit::") + path);
@@ -1939,8 +1935,6 @@ void DiffView::mouseReleaseEvent(QMouseEvent *e) {
         QApplication::clipboard()->setText(href.mid(5));
         if (QApplication::clipboard()->supportsSelection()) QApplication::clipboard()->setText(href.mid(5), QClipboard::Selection);
         emit statusMessage(tr("Copied commit ID %1").arg(href.mid(5)), 3000);
-    } else if (href.startsWith(QLatin1String("subtoggle:"))) {
-        emit submoduleToggled(QUrl::fromPercentEncoding(href.mid(10).toLatin1()));
     } else if (href.startsWith(QLatin1String("subcommit:"))) {
         const QString rest = href.mid(10);
         const int colon = int(rest.indexOf(QLatin1Char(':')));

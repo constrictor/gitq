@@ -11,6 +11,7 @@
 #include "git/Repository.h"
 #include "git/Search.h"
 #include "git/Staging.h"
+#include "model/FileListModel.h"
 #include "ui/DiffView.h"
 
 #include <QElapsedTimer>
@@ -28,12 +29,12 @@ class QFileSystemWatcher;
 class QComboBox;
 class QLabel;
 class QLineEdit;
-class QListView;
 class QProgressBar;
 class QRadioButton;
 class QSpinBox;
 class QTimer;
 class QToolButton;
+class QTreeView;
 
 namespace gitq {
 
@@ -42,7 +43,6 @@ class CommitPane;
 class FileListDelegate;
 class CommitListView;
 class CommitModel;
-class FileListModel;
 class GraphDelegate;
 
 class RepoTab : public QWidget {
@@ -142,6 +142,16 @@ private:
     // Redisplays the header and the diff shown (the header's content changed).
     void redisplayDiff();
     void fillFileList();
+    // The file list shows the changes (Flat / Grouped), not the commit's tree.
+    bool changesMode() const;
+    FileListModel::Mode fileListMode() const;
+    void onFileListModeChanged();
+    // Re-expands the file list's nodes after a refill (folders as the user left them, submodules
+    // whose files are in the diff).
+    void restoreFileExpansion();
+    void onFileNodeExpanded(const QModelIndex &idx, bool expanded);
+    // `idx`, or its outermost collapsed ancestor if it is hidden.
+    QModelIndex visibleFileIndex(QModelIndex idx) const;
     DiffOptions diffOptions() const;
     QString headlineOf(const Oid &id);
     int selectedRow() const;
@@ -196,8 +206,8 @@ private:
     // The files selected in the file list (folder rows: their files), or just `clicked` if it is
     // not among them.
     QStringList selectedFiles(const QString &clicked) const;
-    // The files listed under the folder row `folder` (grouped file list).
-    QStringList folderFiles(QString folder) const;
+    // The files listed under the folder node `folder` (full path).
+    QStringList folderFiles(const QString &folder) const;
     // `paths` plus the old paths of renamed files among them.
     QStringList withOldPaths(const QStringList &paths) const;
     QStringList allLocalFiles() const;
@@ -241,8 +251,8 @@ private:
     Choice *m_wordDiff;
     Choice *m_submoduleMode;
     DiffView *m_diff;
-    QToolButton *m_patchMode, *m_treeMode;
-    QListView *m_files;
+    QToolButton *m_flatMode, *m_groupedMode, *m_treeMode;
+    QTreeView *m_files;
     FileListModel *m_fileModel;
     FileListDelegate *m_fileDelegate;
     QToolButton *m_stageAllBtn, *m_unstageAllBtn;
@@ -283,6 +293,9 @@ private:
     void onFileSelectionChanged();
     void selectFilesInList(const QStringList &paths);
     QSet<QString> m_expandedSubmodules;         // submodules whose files are shown (SubmoduleLog)
+    QSet<QString> m_treeExpanded;               // Tree mode: expanded folders
+    QSet<QString> m_collapsedFolders;           // Grouped mode: collapsed folders
+    QSet<QString> m_collapsedSubmodules;        // collapsed submodule nodes whose files are in the diff anyway
     bool m_selectFirstWhenDone = false;
     QList<Oid> m_history;
     int m_historyIndex = -1;
