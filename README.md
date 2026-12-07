@@ -25,6 +25,15 @@ AppImage for each; pushing a `v*` tag attaches them to a GitHub release. `packag
 the whole build inside an `ubuntu:<version>` container. To build just the `.deb` locally:
 `cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build && (cd build && cpack -G DEB)`.
 
+**Build numbers.** Each CI build is numbered with its GitHub Actions run number, the `#N` in the
+Actions list. The number is in the package file names (`gitq_0.2.0+25-ubuntu24.04_amd64.deb`,
+`gitq-0.2.0+25-ubuntu24.04-x86_64.AppImage`) and on the run's summary page. gitq shows it, with the
+commit it was built from, in Help ▸ About and `gitq --version` (`gitq 0.2.0 build 25 (dcce1d7)`), and
+the `.deb`'s version carries it (`dpkg -l gitq` shows `0.2.0+25`), so a newer build installs as an
+upgrade. To see whether you have the latest build, compare it with the newest successful run on
+`master`; pull request runs use up numbers too. Local builds say `(local build)` instead; pass
+`-DGITQ_BUILD_NUMBER=<n> -DGITQ_COMMIT=<id>` to `cmake` to number one.
+
 ## Usage
 
 The command line is gitk's: `gitq [rev-list options] [revisions] [--] [paths]`, e.g.

@@ -26,7 +26,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (a == "--version") {
-            std::printf("gitq %s\n", PROJECT_VERSION);
+            std::printf("gitq %s\n", GITQ_VERSION_TEXT);
             return 0;
         }
     }
@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
     QApplication app(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("gitq"));
     QApplication::setApplicationName(QStringLiteral("gitq"));
-    QApplication::setApplicationVersion(QStringLiteral(PROJECT_VERSION));
+    QApplication::setApplicationVersion(QStringLiteral(GITQ_VERSION_TEXT));
     QApplication::setDesktopFileName(QStringLiteral("gitq"));
     QApplication::setWindowIcon(QIcon::fromTheme(QStringLiteral("gitq")));
     gitq::LibGit2Init libgit2;

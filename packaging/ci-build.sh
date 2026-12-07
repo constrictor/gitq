@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build, test and package gitq on Ubuntu (used by CI inside an ubuntu:<version> container).
-# Produces dist/gitq_<version>-ubuntu<release>_<arch>.deb and dist/gitq-<version>-ubuntu<release>-<arch>.AppImage.
+# Produces dist/gitq_<version>[+<build>]-ubuntu<release>_<arch>.deb and dist/gitq-<version>[+<build>]-ubuntu<release>-<arch>.AppImage.
 set -euxo pipefail
 
 SRC=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,13 +20,18 @@ ARCH=$(dpkg --print-architecture)
 APPARCH=$(uname -m)
 VERSION=$(sed -n 's/^project(gitq VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
 SUFFIX="ubuntu${VERSION_ID}"
+# CI builds are numbered with the Actions run number (#N in the Actions list); local runs have none.
+BUILD="${GITHUB_RUN_NUMBER:-}"
+COMMIT="${GITHUB_SHA:+${GITHUB_SHA:0:7}}"
+PKGVERSION="$VERSION${BUILD:++$BUILD}"
 
 # git is used by the test fixtures
 git config --global user.name  >/dev/null || git config --global user.name  "CI"
 git config --global user.email >/dev/null || git config --global user.email "ci@example.invalid"
 git config --global init.defaultBranch >/dev/null || git config --global init.defaultBranch master
 
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+    -DGITQ_BUILD_NUMBER="$BUILD" -DGITQ_COMMIT="$COMMIT"
 cmake --build build
 ctest --test-dir build --output-on-failure
 
@@ -34,8 +39,8 @@ mkdir -p dist
 
 # .deb
 (cd build && cpack -G DEB)
-mv build/gitq_*.deb "dist/gitq_${VERSION}-${SUFFIX}_${ARCH}.deb"
-dpkg-deb --info "dist/gitq_${VERSION}-${SUFFIX}_${ARCH}.deb"
+mv build/gitq_*.deb "dist/gitq_${PKGVERSION}-${SUFFIX}_${ARCH}.deb"
+dpkg-deb --info "dist/gitq_${PKGVERSION}-${SUFFIX}_${ARCH}.deb"
 
 # AppImage (linuxdeploy + Qt plugin; extract-and-run because containers have no FUSE)
 export APPIMAGE_EXTRACT_AND_RUN=1
@@ -50,7 +55,7 @@ done
 rm -rf build/AppDir
 DESTDIR="$SRC/build/AppDir" cmake --install build --component gitq
 export QMAKE=$(command -v qmake6 || echo /usr/lib/qt6/bin/qmake)
-export LDAI_OUTPUT="dist/gitq-${VERSION}-${SUFFIX}-${APPARCH}.AppImage"
+export LDAI_OUTPUT="dist/gitq-${PKGVERSION}-${SUFFIX}-${APPARCH}.AppImage"
 export PATH="$TOOLS:$PATH"
 "$TOOLS/linuxdeploy-$APPARCH.AppImage" --appdir build/AppDir \
     --desktop-file build/AppDir/usr/share/applications/gitq.desktop \
@@ -59,3 +64,8 @@ export PATH="$TOOLS:$PATH"
 "$LDAI_OUTPUT" --version
 
 ls -l dist
+
+# The run's summary page in Actions shows what was built.
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    echo "**$("$LDAI_OUTPUT" --version)** on Ubuntu ${VERSION_ID}" >> "$GITHUB_STEP_SUMMARY"
+fi

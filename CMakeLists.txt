@@ -9,6 +9,18 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 
+# CI builds are numbered with the GitHub Actions run number (see packaging/ci-build.sh).
+set(GITQ_BUILD_NUMBER "" CACHE STRING "CI build number (GitHub Actions run number); empty for a local build")
+set(GITQ_COMMIT "" CACHE STRING "Short id of the commit built (CI builds)")
+if(GITQ_BUILD_NUMBER)
+  set(GITQ_VERSION_TEXT "${PROJECT_VERSION} build ${GITQ_BUILD_NUMBER}")
+  if(GITQ_COMMIT)
+    string(APPEND GITQ_VERSION_TEXT " (${GITQ_COMMIT})")
+  endif()
+else()
+  set(GITQ_VERSION_TEXT "${PROJECT_VERSION} (local build)")
+endif()
+
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Concurrent Test)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBGIT2 REQUIRED IMPORTED_TARGET libgit2>=1.7)
@@ -70,7 +82,7 @@ add_library(gitq_ui STATIC
 )
 target_link_libraries(gitq_ui PUBLIC gitq_core ads::qtadvanceddocking-qt6)
 target_compile_options(gitq_ui PRIVATE -Wall -Wextra)
-target_compile_definitions(gitq_ui PUBLIC PROJECT_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(gitq_ui PUBLIC PROJECT_VERSION="${PROJECT_VERSION}" GITQ_VERSION_TEXT="${GITQ_VERSION_TEXT}")
 
 add_executable(gitq src/main.cpp)
 target_link_libraries(gitq PRIVATE gitq_ui)
@@ -94,6 +106,10 @@ set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 # xcb/wayland platform plugins (not seen by shlibdeps); git for staging and committing.
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "qt6-qpa-plugins, git")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+# Each CI build's package is newer than the one before (0.2.0+25 < 0.2.0+26), so it installs as an upgrade.
+if(GITQ_BUILD_NUMBER)
+  set(CPACK_DEBIAN_PACKAGE_VERSION "${PROJECT_VERSION}+${GITQ_BUILD_NUMBER}")
+endif()
 set(CPACK_STRIP_FILES ON)
 set(CPACK_COMPONENTS_ALL gitq)
 include(CPack)
