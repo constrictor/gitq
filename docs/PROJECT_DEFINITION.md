@@ -106,6 +106,14 @@ A tree view in four modes:
 - Tree mode: the same, with the files under nested folder nodes.
 - Full tree mode: browse the commit's tree in nested folders and view file contents.
 
+Selection: clicking a row or moving to it with the arrow keys shows its file in the diff (a folder:
+its first file in the diff); scrolling the diff selects the file on top, unless the selection
+already holds it (the file, or a folder holding it). Refreshes, redisplays and mode changes keep the
+selection (in another mode, the same files); another commit's diff starts with "Comments" selected.
+Collapsing a node keeps what is selected inside it: the node becomes the current row and is tinted,
+and expanding it shows the rows still selected. With "Selected files only", the list picks the files
+and scrolling the diff leaves the selection alone.
+
 ### 6.5 Search and views
 
 - Find bar: text in all fields or a specific one (headline, message, author, committer), touched

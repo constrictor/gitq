@@ -152,6 +152,29 @@ private:
     void onFileNodeExpanded(const QModelIndex &idx, bool expanded);
     // `idx`, or its outermost collapsed ancestor if it is hidden.
     QModelIndex visibleFileIndex(QModelIndex idx) const;
+    // The file list's selection, kept across refills of the list by node: "f:<path>" a file or
+    // submodule, "d:<path>" a folder, "c" the "Comments" row.
+    struct FileSelection {
+        QStringList keys;
+        QString current;
+        QHash<QString, QStringList> folderFiles;   // the files of each folder selected
+        QSet<QString> files;                       // every file selected, folders' files included
+        FileListModel::Mode mode = FileListModel::Flat;
+        bool fullTree = false;
+    };
+    static QString fileNodeKey(const QModelIndex &idx);
+    QModelIndex fileNodeIndex(const QString &key) const;
+    FileSelection saveFileSelection() const;
+    // The same nodes; in another layout, the same files (under the outermost folders that hold
+    // only selected files).
+    void restoreFileSelection(const FileSelection &s);
+    // Selects the row of `path` ("Comments" if empty), the file the diff shows, unless the
+    // selection already holds it. Not with "Selected files only": there the list picks the files.
+    void selectFileRow(const QString &path);
+    // The diff was scrolled: the file on top is `path`.
+    void followDiffTop(const QString &path);
+    // `paths` in the order of the diff (those not in it last).
+    QStringList inDiffOrder(const QStringList &paths) const;
     DiffOptions diffOptions() const;
     QString headlineOf(const Oid &id);
     int selectedRow() const;
@@ -160,6 +183,8 @@ private:
     void goHistory(int delta);
     void goToParent(int n);
     void gotoCommitFromField();
+    // The user moved to the row `idx` of the file list (click or keys): show its file in the diff
+    // (a folder: its first file there), or in Full tree mode, the file's contents.
     void onFileClicked(const QModelIndex &idx);
 
     // find
@@ -280,14 +305,20 @@ private:
         QStringList filesBefore, filesAfter;   // the other files shown then, in order
     };
     std::optional<HunkAnchor> m_hunkAnchor;
-    void applyHunkAnchor();
+    // Returns the file it scrolled to (empty: none).
+    QString applyHunkAnchor();
     // "Selected files only": the files the diff shows (empty: all), the files of the diff they
     // were picked from in order, and that diff's commit / range. When the files go away (staged,
     // say), the next file still there is shown, else the one before.
     QStringList m_onlyFiles, m_onlyOrder;
     QString m_onlyKey;
-    bool m_fillingFiles = false;   // the file list is being refilled: not a selection by the user
+    // The file list is being refilled or its selection set by the program: not a selection by the user.
+    bool m_fillingFiles = false;
     bool m_scrollingFromList = false;   // the diff scrolls to what the file list selected: keep the selection
+    // The diff is being rendered again (its scroll position kept): not a scroll by the user.
+    bool m_renderingDiff = false;
+    QString m_filesKey;   // diffKey() of the diff the file list was last filled for
+    bool m_filledFullTree = false;   // the file list holds all files of the commit (Full tree)
     bool onlySelectedActive() const;
     QString diffKey() const;
     // Picks the files to show of `diff` (updating m_onlyFiles), returns the diff to display.

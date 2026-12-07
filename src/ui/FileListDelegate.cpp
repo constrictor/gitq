@@ -7,6 +7,7 @@
 #include <QApplication>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QTreeView>
 
 namespace gitq {
 
@@ -64,9 +65,21 @@ double FileListDelegate::paintButton(QPainter *p, const QStyleOptionViewItem &op
     return b.left() - 8;
 }
 
+// A collapsed node holding selected rows: it shows them.
+static bool holdsHiddenSelection(const QStyleOptionViewItem &opt, const QModelIndex &idx) {
+    const auto *view = qobject_cast<const QTreeView *>(opt.widget);
+    if (!view || !view->selectionModel() || view->isExpanded(idx) || !idx.model()->hasChildren(idx)) return false;
+    for (const QModelIndex &s : view->selectionModel()->selectedIndexes())
+        for (QModelIndex a = s.parent(); a.isValid(); a = a.parent())
+            if (a == idx) return true;
+    return false;
+}
+
 void FileListDelegate::paint(QPainter *p, const QStyleOptionViewItem &optIn, const QModelIndex &idx) const {
     QStyleOptionViewItem opt = optIn;
     initStyleOption(&opt, idx);
+    if (!(opt.state & QStyle::State_Selected) && holdsHiddenSelection(opt, idx))
+        p->fillRect(opt.rect, Settings::mix(opt.palette.color(QPalette::Base), opt.palette.color(QPalette::Highlight), 0.35));
     // Background, selection and hover from the style; the content is ours.
     const QString text = opt.text;
     opt.text.clear();

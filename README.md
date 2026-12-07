@@ -104,7 +104,9 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   the file on screen), *Grouped* puts them under a node per folder, *Tree* under nested folders,
   *Full tree* browses all files of the commit in nested folders (file contents); each changed file has a status badge and its added /
   removed line counts (with a five-block bar when the pane is wide enough); a submodule is a node
-  that expands to its changed files.
+  that expands to its changed files. The selection follows the diff, clicks and arrow keys move the
+  diff, and it survives refreshes and mode changes; a collapsed folder keeps the files selected in
+  it and shows them with a tint.
 - Submodules: a commit that moves a submodule lists the submodule's commits in between
   (⋯ ▸ Submodule changes: *Commits in between*, the default); expanding its node in the file list adds
   its file changes to the diff as ordinary files under the submodule's path (collapsing takes them out), *Full diff* does that for every submodule, *Summary*

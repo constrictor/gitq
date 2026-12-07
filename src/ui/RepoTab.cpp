@@ -557,9 +557,17 @@ void RepoTab::buildUi() {
         });
 
     connect(m_files, &QTreeView::clicked, this, &RepoTab::onFileClicked);
+    // Moved with the keys (a click is handled once the button is released, above).
+    connect(m_files->selectionModel(), &QItemSelectionModel::currentChanged, this, [this](const QModelIndex &cur) {
+        if (m_fillingFiles || !cur.isValid() || QGuiApplication::mouseButtons() != Qt::NoButton) return;
+        onFileClicked(cur);
+    });
     connect(m_files, &QTreeView::expanded, this, [this](const QModelIndex &i) { onFileNodeExpanded(i, true); });
     connect(m_files, &QTreeView::collapsed, this, [this](const QModelIndex &i) { onFileNodeExpanded(i, false); });
     connect(m_files->selectionModel(), &QItemSelectionModel::selectionChanged, this, &RepoTab::onFileSelectionChanged);
+    // Collapsed nodes show the selected rows inside them (FileListDelegate): repaint them all.
+    connect(m_files->selectionModel(), &QItemSelectionModel::selectionChanged, m_files->viewport(),
+            qOverload<>(&QWidget::update));
     connect(m_onlySelected, &QCheckBox::toggled, this, [this](bool on) {
         Settings::instance().onlySelectedFiles = on;
         m_onlyFiles.clear();
@@ -573,18 +581,7 @@ void RepoTab::buildUi() {
         if (!selectCommit(id)) emit statusMessage(tr("Commit %1 is not in the current view").arg(id.shortHex(10)), 5000);
     });
     connect(m_diff, &DiffView::submoduleOpenRequested, this, &RepoTab::openSubmodule);
-    connect(m_diff, &DiffView::fileAtTopChanged, this, [this](const QString &path) {
-        if (!changesMode() || m_scrollingFromList) return;
-        const QModelIndex i = visibleFileIndex(path.isEmpty() ? m_fileModel->commentsIndex() : m_fileModel->indexOfPath(path));
-        // Already covered by the selection (the file itself, or a folder / submodule node holding
-        // it, e.g. the folder just clicked): leave the selection alone.
-        for (QModelIndex a = i; a.isValid(); a = a.parent())
-            if (m_files->selectionModel()->isSelected(a)) return;
-        if (i.isValid()) {
-            QSignalBlocker b(m_files->selectionModel());
-            m_files->setCurrentIndex(i);
-        }
-    });
+    connect(m_diff, &DiffView::fileAtTopChanged, this, &RepoTab::followDiffTop);
     connect(m_diff, &DiffView::diffContextMenu, this, &RepoTab::diffMenu);
     connect(m_diff, &DiffView::fileActionRequested, this,
             [this](const QString &path, int action) { fileAction({path}, action); });
@@ -738,10 +735,14 @@ void RepoTab::startLoad(bool keepSelection) {
     m_selectFirstWhenDone = true;
     m_selected = Oid();
     m_hasSelection = false;
-    m_diff->clearAll();
+    {
+        QScopedValueRollback rendering(m_renderingDiff, true);
+        m_diff->clearAll();
+    }
     m_fillingFiles = true;
     m_fileModel->setEntries({}, false);
     m_fillingFiles = false;
+    m_filesKey.clear();
     m_progress->show();
     m_loadTimer.start();
     m_loader->start(m_repoPath, m_opts);
@@ -838,8 +839,10 @@ void RepoTab::revealCommit(const Oid &id, const QString &file, int line) {
         m_revealId.reset();
         if (m_hasSelection && m_selected == id && !m_rangeDiff) {
             // Already shown: scroll now if its diff is complete.
-            if (m_pendingLine && m_diffWatcher.isFinished() && m_diff->scrollToLine(file, line, true))
+            if (m_pendingLine && m_diffWatcher.isFinished() && m_diff->scrollToLine(file, line, true)) {
                 m_pendingLine.reset();
+                selectFileRow(file);
+            }
             return;
         }
         selectCommit(id);
@@ -939,7 +942,10 @@ void RepoTab::showCommit(const Oid &id) {
     for (const Oid &p : c->parents) parents.append({p, headlineOf(p)});
     for (const Oid &ch : m_model->childrenOf(id)) children.append({ch, headlineOf(ch)});
     m_diff->setShowMessage(!onlySelectedActive());
-    m_diff->showHeader(*c, m_model->refsFor(id), m_refs.headBranch, parents, children, Settings::instance().dateFormat);
+    {
+        QScopedValueRollback rendering(m_renderingDiff, true);
+        m_diff->showHeader(*c, m_model->refsFor(id), m_refs.headBranch, parents, children, Settings::instance().dateFormat);
+    }
     m_diff->setFindSpec(m_findSpec);
 
     // Nearby refs in the background.
@@ -973,7 +979,10 @@ void RepoTab::showRangeDiff(const Oid &from, const Oid &to, const QString &heade
                              : QStringLiteral("%1 (%2)").arg(id.shortHex(10), headlineOf(id));
     };
     m_rangeHeader = !header.isEmpty() ? header : tr("Diff from %1\n       to %2").arg(label(from), label(to));
-    m_diff->showRangeHeader(m_rangeHeader);
+    {
+        QScopedValueRollback rendering(m_renderingDiff, true);
+        m_diff->showRangeHeader(m_rangeHeader);
+    }
     startDiff();
 }
 
@@ -1029,42 +1038,62 @@ void RepoTab::onDiffReady() {
     m_lastDiff = job.diff;
     // Re-render the header + diff (the header may already be present for this commit).
     if (!m_rangeDiff && !m_model->commitAt(m_model->rowOf(m_selected))) return;
-    const int keep = m_diff->verticalScrollBar()->value();
-    showDiffHeader();
-    m_diff->setMode(m_modeOld->isChecked() ? DiffView::ShowOld : m_modeNew->isChecked() ? DiffView::ShowNew : DiffView::ShowDiff);
-    m_diff->setWordMode(DiffView::WordMode(m_wordDiff->currentIndex()));
-    // Hunk buttons only on the diff git can apply: whitespace changes not ignored, changes shown.
-    m_diff->setActions(localActionSet(), !m_ignoreSpace->isChecked() && m_modeDiff->isChecked());
-    bool switched = false;
-    m_diff->appendDiff(onlySelectedDiff(job.diff, &switched));
-    m_diff->setFindSpec(m_findSpec);
-    // A refresh of the local changes shown: stay where we were (the header alone was too short).
-    if (job.seq == m_quietDiffSeq) m_diff->verticalScrollBar()->setValue(keep);
-    if (switched) {   // the files shown went away: show the next one from its start
-        m_hunkAnchor.reset();
-        m_diff->scrollToFile(m_onlyFiles.first());
-    }
-    if (m_hunkAnchor && !m_rangeDiff && m_hunkAnchor->commit == m_selected) applyHunkAnchor();
-    if (m_pendingLine && !m_rangeDiff && m_pendingLine->commit == m_selected) {
-        m_diff->scrollToLine(m_pendingLine->path, m_pendingLine->line, true);
-        m_pendingLine.reset();
-    }
-    m_fillingFiles = true;
-    if (m_fullTreeMode->isChecked()) {
-        QList<FileListModel::Entry> entries;
-        for (const QString &p : job.tree) {
-            FileListModel::Entry e;
-            e.path = p;
-            entries.append(e);
+    // Rendered again where it was: the file list keeps its selection. A file the diff is scrolled to
+    // on purpose is selected below, as is the top of another commit's diff.
+    const bool newDiff = m_filesKey != diffKey();
+    m_filesKey = diffKey();
+    QString shown;   // a file scrolled to
+    {
+        QScopedValueRollback rendering(m_renderingDiff, true);
+        const int keep = m_diff->verticalScrollBar()->value();
+        showDiffHeader();
+        m_diff->setMode(m_modeOld->isChecked() ? DiffView::ShowOld : m_modeNew->isChecked() ? DiffView::ShowNew : DiffView::ShowDiff);
+        m_diff->setWordMode(DiffView::WordMode(m_wordDiff->currentIndex()));
+        // Hunk buttons only on the diff git can apply: whitespace changes not ignored, changes shown.
+        m_diff->setActions(localActionSet(), !m_ignoreSpace->isChecked() && m_modeDiff->isChecked());
+        bool switched = false;
+        m_diff->appendDiff(onlySelectedDiff(job.diff, &switched));
+        m_diff->setFindSpec(m_findSpec);
+        // A refresh of the local changes shown: stay where we were (the header alone was too short).
+        if (job.seq == m_quietDiffSeq) m_diff->verticalScrollBar()->setValue(keep);
+        if (switched) {   // the files shown went away: show the next one from its start
+            m_hunkAnchor.reset();
+            m_diff->scrollToFile(m_onlyFiles.first());
         }
-        m_fileModel->setMode(FileListModel::Tree);
-        m_fileModel->setEntries(entries, false);
-        restoreFileExpansion();
-    } else {
-        fillFileList();
-        if (onlySelectedActive() && !m_onlyFiles.isEmpty()) selectFilesInList(m_onlyFiles);
+        if (m_hunkAnchor && !m_rangeDiff && m_hunkAnchor->commit == m_selected) shown = applyHunkAnchor();
+        if (m_pendingLine && !m_rangeDiff && m_pendingLine->commit == m_selected) {
+            if (m_diff->scrollToLine(m_pendingLine->path, m_pendingLine->line, true)) shown = m_pendingLine->path;
+            m_pendingLine.reset();
+        }
+        if (m_fullTreeMode->isChecked()) {
+            QScopedValueRollback filling(m_fillingFiles, true);
+            const FileSelection sel = saveFileSelection();
+            QList<FileListModel::Entry> entries;
+            for (const QString &p : job.tree) {
+                FileListModel::Entry e;
+                e.path = p;
+                entries.append(e);
+            }
+            m_fileModel->setMode(FileListModel::Tree);
+            m_fileModel->setEntries(entries, false);
+            m_filledFullTree = true;
+            restoreFileExpansion();
+            restoreFileSelection(sel);
+        } else {
+            fillFileList();
+            if (onlySelectedActive() && !m_onlyFiles.isEmpty()) {
+                // The files shown changed (they went away, or another diff): select them. Otherwise
+                // the selection stays as it was, a folder, say.
+                QStringList want = m_onlyFiles, now = selectedFiles(QString());
+                want.sort();
+                now.sort();
+                if (want != now) selectFilesInList(m_onlyFiles);
+            }
+        }
     }
-    m_fillingFiles = false;
+    // Another diff is shown from its top; the files selected gone (staged, say): the one on top.
+    if (!shown.isEmpty()) selectFileRow(shown);
+    else if (newDiff || !m_files->selectionModel()->hasSelection()) selectFileRow(m_diff->fileAtTop());
     updateLocalUi();
 }
 
@@ -1090,6 +1119,7 @@ void RepoTab::showDiffHeader() {
 void RepoTab::redisplayDiff() {
     if (m_rangeDiff ? !m_rangeValid : !m_hasSelection) return;
     const QString top = m_diff->fileAtTop();
+    QScopedValueRollback rendering(m_renderingDiff, true);   // where it was: the file list stays as it is
     showDiffHeader();
     if (m_diffWatcher.isFinished()) m_diff->appendDiff(onlySelectedDiff(m_lastDiff));   // else: onDiffReady() does it
     if (!top.isEmpty()) m_diff->scrollToFile(top);
@@ -1155,12 +1185,12 @@ void RepoTab::selectFilesInList(const QStringList &paths) {
     }
     if (!cur.isValid()) return;
     QSignalBlocker b(m_files->selectionModel());
-    m_files->selectionModel()->setCurrentIndex(cur, QItemSelectionModel::NoUpdate);
+    m_files->selectionModel()->setCurrentIndex(visibleFileIndex(cur), QItemSelectionModel::NoUpdate);
     m_files->selectionModel()->select(sel, QItemSelectionModel::ClearAndSelect);
     m_files->viewport()->update();
 }
 
-void RepoTab::applyHunkAnchor() {
+QString RepoTab::applyHunkAnchor() {
     const HunkAnchor a = *m_hunkAnchor;
     m_hunkAnchor.reset();
     const QStringList shown = m_diff->files();
@@ -1171,13 +1201,14 @@ void RepoTab::applyHunkAnchor() {
         return true;
     };
     // The hunk that came after: the next one of the file, else the first of a file after it.
-    if (a.hunk < m_diff->hunkCount(a.path) && show(a.path, a.hunk)) return;
+    if (a.hunk < m_diff->hunkCount(a.path) && show(a.path, a.hunk)) return a.path;
     for (const QString &p : a.filesAfter)
-        if (show(p, m_diff->hunkCount(p) > 0 ? 0 : -1)) return;
+        if (show(p, m_diff->hunkCount(p) > 0 ? 0 : -1)) return p;
     // None after it: the one before.
-    if (a.hunk > 0 && show(a.path, qMin(a.hunk, m_diff->hunkCount(a.path)) - 1)) return;
+    if (a.hunk > 0 && show(a.path, qMin(a.hunk, m_diff->hunkCount(a.path)) - 1)) return a.path;
     for (auto it = a.filesBefore.crbegin(); it != a.filesBefore.crend(); ++it)
-        if (show(*it, m_diff->hunkCount(*it) - 1)) return;
+        if (show(*it, m_diff->hunkCount(*it) - 1)) return *it;
+    return {};
 }
 
 bool RepoTab::changesMode() const { return !m_fullTreeMode->isChecked(); }
@@ -1216,24 +1247,14 @@ void RepoTab::fillFileList() {
         }
         entries.append(e);
     }
-    // Keep the selected files selected (the list is refilled when the local changes are refreshed).
-    QSet<QString> selected;
-    for (const QModelIndex &i : m_files->selectionModel()->selectedRows()) selected.insert(i.data(FileListModel::PathRole).toString());
-    const QString current = m_files->currentIndex().data(FileListModel::PathRole).toString();
+    // Keep the selection (the list is refilled when the local changes are refreshed, the mode
+    // changes...).
+    const FileSelection sel = saveFileSelection();
     m_fileModel->setMode(fileListMode());
     m_fileModel->setEntries(entries, true);
+    m_filledFullTree = false;
     restoreFileExpansion();
-    if (!selected.isEmpty() || !current.isEmpty()) {
-        QItemSelection sel;
-        for (const QString &p : std::as_const(selected)) {
-            const QModelIndex i = m_fileModel->indexOfPath(p);
-            if (i.isValid()) sel.select(i, i);
-        }
-        QSignalBlocker b(m_files->selectionModel());
-        const QModelIndex cur = m_fileModel->indexOfPath(current);
-        if (cur.isValid()) m_files->selectionModel()->setCurrentIndex(cur, QItemSelectionModel::NoUpdate);
-        m_files->selectionModel()->select(sel, QItemSelectionModel::ClearAndSelect);
-    }
+    restoreFileSelection(sel);
     QSet<QString> hl;
     if (m_findSpec.type == FindSpec::TouchingPaths && !m_findSpec.text.isEmpty()) {
         PathFilter pf(m_repo.raw(), m_findSpec.text.split(QLatin1Char(' '), Qt::SkipEmptyParts));
@@ -1273,6 +1294,16 @@ void RepoTab::restoreFileExpansion() {
 
 void RepoTab::onFileNodeExpanded(const QModelIndex &idx, bool expanded) {
     if (m_fillingFiles) return;
+    if (!expanded) {
+        // The current row inside goes to the node. What is selected inside stays selected (the
+        // node shows it) and is there again when the node is expanded.
+        for (QModelIndex a = m_files->currentIndex().parent(); a.isValid(); a = a.parent())
+            if (a == idx) {
+                QScopedValueRollback quiet(m_fillingFiles, true);
+                m_files->selectionModel()->setCurrentIndex(idx, QItemSelectionModel::NoUpdate);
+                break;
+            }
+    }
     if (idx.data(FileListModel::IsFolderRole).toBool()) {
         const QString f = idx.data(FileListModel::FolderPathRole).toString();
         if (m_fullTreeMode->isChecked()) {
@@ -1306,13 +1337,126 @@ QModelIndex RepoTab::visibleFileIndex(QModelIndex idx) const {
     return idx;
 }
 
+QString RepoTab::fileNodeKey(const QModelIndex &idx) {
+    if (!idx.isValid()) return {};
+    if (idx.data(FileListModel::IsCommentsRole).toBool()) return QStringLiteral("c");
+    if (idx.data(FileListModel::IsFolderRole).toBool()) return QLatin1String("d:") + idx.data(FileListModel::FolderPathRole).toString();
+    return QLatin1String("f:") + idx.data(FileListModel::PathRole).toString();
+}
+
+QModelIndex RepoTab::fileNodeIndex(const QString &key) const {
+    if (key == QLatin1String("c")) return m_fileModel->commentsIndex();
+    if (key.startsWith(QLatin1String("d:"))) return m_fileModel->indexOfFolder(key.mid(2));
+    if (key.startsWith(QLatin1String("f:"))) return m_fileModel->indexOfPath(key.mid(2));
+    return {};
+}
+
+RepoTab::FileSelection RepoTab::saveFileSelection() const {
+    FileSelection s;
+    s.mode = m_fileModel->mode();
+    s.fullTree = m_filledFullTree;
+    s.current = fileNodeKey(m_files->currentIndex());
+    for (const QModelIndex &i : m_files->selectionModel()->selectedRows()) {
+        const QString key = fileNodeKey(i);
+        s.keys << key;
+        if (i.data(FileListModel::IsFolderRole).toBool()) {
+            const QStringList files = m_fileModel->filesUnder(i);
+            s.folderFiles.insert(key, files);
+            for (const QString &f : files) s.files.insert(f);
+        } else if (key.startsWith(QLatin1String("f:"))) {
+            s.files.insert(key.mid(2));
+        }
+    }
+    return s;
+}
+
+void RepoTab::restoreFileSelection(const FileSelection &s) {
+    QItemSelection sel;
+    QModelIndex first;
+    auto add = [&](const QModelIndex &i) {
+        if (!i.isValid()) return;
+        sel.select(i, i);
+        if (!first.isValid()) first = i;
+    };
+    if (s.mode == m_fileModel->mode() && s.fullTree == m_filledFullTree) {
+        // The same nodes; a folder that is gone gives way to its files.
+        for (const QString &key : s.keys) {
+            const QModelIndex i = fileNodeIndex(key);
+            if (i.isValid()) add(i);
+            else
+                for (const QString &f : s.folderFiles.value(key)) add(m_fileModel->indexOfPath(f));
+        }
+    } else {
+        // Another layout: the same files, a folder for those that are all of a folder's files.
+        if (s.keys.contains(QStringLiteral("c"))) add(m_fileModel->commentsIndex());
+        std::function<void(const QModelIndex &)> walk = [&](const QModelIndex &parent) {
+            for (int r = 0; r < m_fileModel->rowCount(parent); ++r) {
+                const QModelIndex i = m_fileModel->index(r, 0, parent);
+                if (i.data(FileListModel::IsFolderRole).toBool()) {
+                    const QStringList files = m_fileModel->filesUnder(i);
+                    if (!files.isEmpty() && std::all_of(files.cbegin(), files.cend(), [&](const QString &f) { return s.files.contains(f); }))
+                        add(i);
+                    else
+                        walk(i);
+                    continue;
+                }
+                const QString p = i.data(FileListModel::PathRole).toString();
+                if (!p.isEmpty() && s.files.contains(p)) add(i);
+                walk(i);   // a submodule's files
+            }
+        };
+        if (!s.files.isEmpty()) walk(QModelIndex());
+    }
+    QModelIndex cur = fileNodeIndex(s.current);
+    if (!cur.isValid()) cur = first;
+    // What was selected is gone (a submodule's files once it is collapsed): the current row.
+    if (sel.isEmpty() && !s.keys.isEmpty() && cur.isValid()) sel.select(cur, cur);
+    // Not signalled: nothing changed for the user. The current row is visible (scrolling to a
+    // hidden one would expand its folders).
+    QSignalBlocker b(m_files->selectionModel());
+    if (cur.isValid()) m_files->selectionModel()->setCurrentIndex(visibleFileIndex(cur), QItemSelectionModel::NoUpdate);
+    m_files->selectionModel()->select(sel, QItemSelectionModel::ClearAndSelect);
+    m_files->viewport()->update();
+}
+
+QStringList RepoTab::inDiffOrder(const QStringList &paths) const {
+    QStringList out;
+    for (const FileDiff &f : m_lastDiff.files)
+        if (paths.contains(f.path())) out << f.path();
+    for (const QString &p : paths)
+        if (!out.contains(p)) out << p;
+    return out;
+}
+
+void RepoTab::selectFileRow(const QString &path) {
+    if (!changesMode() || onlySelectedActive()) return;
+    const QModelIndex file = path.isEmpty() ? m_fileModel->commentsIndex() : m_fileModel->indexOfPath(path);
+    if (!file.isValid()) return;
+    QItemSelectionModel *sm = m_files->selectionModel();
+    // Already held by the selection: the file itself (even hidden in a collapsed folder) or a
+    // folder / submodule holding it, e.g. the folder just clicked.
+    for (QModelIndex a = file; a.isValid(); a = a.parent())
+        if (sm->isSelected(a)) return;
+    // The file itself is selected; if it is in a collapsed folder, the folder is the current row
+    // and shows it.
+    const QModelIndex row = visibleFileIndex(file);
+    QScopedValueRollback quiet(m_fillingFiles, true);
+    sm->setCurrentIndex(row, QItemSelectionModel::NoUpdate);
+    sm->select(file, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    m_files->scrollTo(row);
+}
+
+void RepoTab::followDiffTop(const QString &path) {
+    if (m_scrollingFromList || m_fillingFiles || m_renderingDiff) return;
+    selectFileRow(path);
+}
+
 void RepoTab::onFileClicked(const QModelIndex &idx) {
     QString path = idx.data(FileListModel::PathRole).toString();
-    if (idx.data(FileListModel::IsFolderRole).toBool()) {   // its first file
+    if (idx.data(FileListModel::IsFolderRole).toBool()) {   // its first file in the diff
         if (m_fullTreeMode->isChecked()) return;
-        const QStringList files = m_fileModel->filesUnder(idx);
-        if (files.isEmpty()) return;
-        path = files.first();
+        path = inDiffOrder(m_fileModel->filesUnder(idx)).value(0);
+        if (path.isEmpty()) return;
     }
     if (m_fullTreeMode->isChecked()) {
         if (path.isEmpty()) return;
@@ -1755,7 +1899,7 @@ QStringList RepoTab::selectedFiles(const QString &clicked) const {
         if (!out.contains(p)) out << p;
     }
     if (!clickedSelected) return {clicked};
-    return out;
+    return inDiffOrder(out);
 }
 
 QStringList RepoTab::folderFiles(const QString &folder) const {

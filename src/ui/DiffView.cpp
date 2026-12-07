@@ -394,6 +394,7 @@ void DiffView::applyFonts() {
 }
 
 void DiffView::clearAll() {
+    QScopedValueRollback quiet(m_quietScroll, true);   // emptied: no file on top to report
     clear();
     m_meta.clear();
     m_style.clear();
@@ -1040,6 +1041,8 @@ double DiffView::splitRightX() const {
 
 void DiffView::rerenderBody() {
     if (!m_hasResult) return;
+    // Rendered again where it was: not a scroll to report.
+    QScopedValueRollback quiet(m_quietScroll, true);
     const int keep = verticalScrollBar()->value();
     QTextCursor c(document());
     if (m_headerEnd > 0) {

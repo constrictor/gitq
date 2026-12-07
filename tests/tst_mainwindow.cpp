@@ -30,6 +30,7 @@
 #include <QToolButton>
 #include <QRadioButton>
 #include <QSettings>
+#include <QSpinBox>
 #include <QStandardPaths>
 #include <QTreeView>
 
@@ -94,6 +95,68 @@ class TestMainWindow : public QObject {
         what->setCurrentIndex(before);
         QTRY_VERIFY(!diffFiles(w).isEmpty() || diffText(w).contains(QStringLiteral("Parent: ")));
     }
+
+    static QByteArray textLines(const char *word, int n) {
+        QByteArray out;
+        for (int i = 0; i < n; ++i) out += QByteArray(word) + ' ' + QByteArray::number(i) + '\n';
+        return out;
+    }
+
+    // Files in nested folders, changed by the last commit and again in the work tree. src/z.c is
+    // short and last in the diff: the diff can't bring it to the top. In Tree mode src/lib/ comes
+    // before src/a.c, in the diff after it.
+    static void makeTreeRepo(test::TestRepo &r) {
+        const QStringList paths = {"README", "docs/guide.txt", "src/a.c", "src/lib/b.c", "src/lib/c.c", "src/z.c"};
+        QList<QPair<QString, QByteArray>> base, changed;
+        for (const QString &p : paths) {
+            const int n = p == QLatin1String("src/z.c") ? 1 : 80;
+            base.append({p, textLines("line", n)});
+            changed.append({p, textLines("changed", n)});
+        }
+        r.commit("init", base);
+        r.commit("change", changed);
+        for (const auto &f : std::as_const(base)) r.write(f.first, f.second);
+    }
+
+    // The file list of a window, driven with the mouse and keyboard.
+    struct Files {
+        QTreeView *view;
+        FileListModel *model;
+        explicit Files(QTreeView *v) : view(v), model(qobject_cast<FileListModel *>(v->model())) {}
+        QModelIndexList rows() const {   // the visible rows, top to bottom
+            QModelIndexList out;
+            for (QModelIndex i = model->index(0, 0); i.isValid(); i = view->indexBelow(i)) out << i;
+            return out;
+        }
+        QModelIndexList selected() const {
+            QModelIndexList out = view->selectionModel()->selectedRows();
+            std::sort(out.begin(), out.end(), [](const QModelIndex &a, const QModelIndex &b) {
+                return a.data(Qt::DisplayRole).toString() < b.data(Qt::DisplayRole).toString();
+            });
+            return out;
+        }
+        QStringList selectedPaths() const {
+            QStringList out;
+            for (const QModelIndex &i : view->selectionModel()->selectedRows()) out << i.data(FileListModel::PathRole).toString();
+            out.sort();
+            return out;
+        }
+        QModelIndex file(const char *p) const { return model->indexOfPath(QLatin1String(p)); }
+        QModelIndex folder(const char *p) const { return model->indexOfFolder(QLatin1String(p)); }
+        // On the row's name, clear of the row button on the right.
+        void click(const QModelIndex &i, Qt::KeyboardModifiers mods = {}) const {
+            view->scrollTo(i);
+            const QRect r = view->visualRect(i);
+            QTest::mouseClick(view->viewport(), Qt::LeftButton, mods, QPoint(r.left() + qMin(40, r.width() / 3), r.center().y()));
+            QTest::qWait(30);
+        }
+        // On the expand / collapse arrow.
+        void clickArrow(const QModelIndex &i) const {
+            const QRect r = view->visualRect(i);
+            QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, QPoint(r.left() - view->indentation() / 2, r.center().y()));
+            QTest::qWait(30);
+        }
+    };
 
 private slots:
     void initTestCase() {
@@ -421,6 +484,334 @@ private slots:
         QTRY_VERIFY(fm->indexOfFolder("a").isValid());
         clickButton(QStringLiteral("a"));
         QTRY_VERIFY(r.git({"diff", "--cached", "--name-only"}).trimmed().isEmpty());
+        Settings::instance().fileListMode = 0;
+    }
+
+    void fileListClickSelectsEachRow() {
+        // In every mode, a click on a row selects it alone and shows its file (a folder: its first
+        // file in the diff).
+        test::TestRepo r;
+        makeTreeRepo(r);
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        QTRY_COMPARE(diffFiles(&w).size(), 6);
+        auto *diff = child<DiffView>(&w, "diffView");
+        Files f(child<QTreeView>(&w, "fileList"));
+        for (const char *mode : {"flatMode", "groupedMode", "treeMode"}) {
+            child<QToolButton>(&w, mode)->click();
+            const QModelIndexList rows = f.rows();
+            QVERIFY(rows.size() >= 7);
+            for (const QModelIndex &i : rows) {
+                f.click(i);
+                QCOMPARE(f.view->currentIndex(), i);
+                QCOMPARE(f.selected(), QModelIndexList{i});
+                QString want = i.data(FileListModel::PathRole).toString();
+                if (i.data(FileListModel::IsFolderRole).toBool()) {
+                    const QStringList under = f.model->filesUnder(i);
+                    for (const QString &p : diffFiles(&w))
+                        if (under.contains(p)) {
+                            want = p;
+                            break;
+                        }
+                }
+                if (want != QLatin1String("src/z.c")) QCOMPARE(diff->fileAtTop(), want);
+            }
+        }
+        Settings::instance().fileListMode = 0;
+    }
+
+    void fileListSelectionSurvivesRefill() {
+        test::TestRepo r;
+        makeTreeRepo(r);
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        auto *list = child<QTreeView>(&w, "commitList");
+        list->setCurrentIndex(model(&w)->index(0, 0));   // local changes
+        QTRY_COMPARE(diffFiles(&w).size(), 6);
+        auto *diff = child<DiffView>(&w, "diffView");
+        Files f(child<QTreeView>(&w, "fileList"));
+        int round = 0;
+        auto refresh = [&] {   // a change in the work tree: the list and the diff are refilled
+            const QByteArray word = "again" + QByteArray::number(++round);
+            r.write("README", textLines(word.constData(), 80));
+            w.currentTab()->refreshLocalChanges();
+            QTRY_VERIFY(diffText(&w).contains(word + " 3"));
+            QTest::qWait(50);
+        };
+
+        // The last file, which the diff can't bring to the top.
+        f.click(f.file("src/z.c"));
+        QVERIFY(diff->fileAtTop() != QLatin1String("src/z.c"));
+        refresh();
+        QCOMPARE(f.selected(), QModelIndexList{f.file("src/z.c")});
+        QCOMPARE(f.view->currentIndex(), f.file("src/z.c"));
+        // Redisplayed with other options: the same.
+        auto *ctx = child<QSpinBox>(&w, "contextSpin");
+        const int ctxBefore = ctx->value();
+        ctx->setValue(ctxBefore + 2);
+        QTest::qWait(300);
+        QCOMPARE(f.selected(), QModelIndexList{f.file("src/z.c")});
+        ctx->setValue(ctxBefore);
+        QTest::qWait(300);
+
+        // Several rows (Ctrl+click, Shift+click): the same after a refresh.
+        f.click(f.file("README"));
+        f.click(f.file("src/a.c"), Qt::ControlModifier);
+        f.click(f.file("src/lib/c.c"), Qt::ShiftModifier);
+        const QStringList several = {"README", "src/a.c", "src/lib/b.c", "src/lib/c.c"};
+        QCOMPARE(f.selectedPaths(), several);
+        refresh();
+        QCOMPARE(f.selectedPaths(), several);
+        QCOMPARE(f.view->currentIndex(), f.file("src/lib/c.c"));
+
+        // A folder stays selected through a refresh and a change of mode.
+        child<QToolButton>(&w, "treeMode")->click();
+        f.click(f.folder("src"));
+        refresh();
+        QCOMPARE(f.selected(), QModelIndexList{f.folder("src")});
+        QCOMPARE(f.view->currentIndex(), f.folder("src"));
+        // Grouped: the folders holding the same files.
+        child<QToolButton>(&w, "groupedMode")->click();
+        QCOMPARE(f.selected(), (QModelIndexList{f.folder("src"), f.folder("src/lib")}));
+        // Flat: the files.
+        child<QToolButton>(&w, "flatMode")->click();
+        QCOMPARE(f.selectedPaths(), (QStringList{"src/a.c", "src/lib/b.c", "src/lib/c.c", "src/z.c"}));
+        // Back to Tree: the folder again.
+        child<QToolButton>(&w, "treeMode")->click();
+        QCOMPARE(f.selected(), QModelIndexList{f.folder("src")});
+
+        // "Comments" too.
+        f.click(f.model->commentsIndex());
+        refresh();
+        QCOMPARE(f.selected(), QModelIndexList{f.model->commentsIndex()});
+        QCOMPARE(f.view->currentIndex(), f.model->commentsIndex());
+
+        // Full tree: the file shown stays selected.
+        child<QToolButton>(&w, "fullTreeMode")->click();
+        QTRY_VERIFY(!f.model->commentsIndex().isValid());   // all files: no "Comments"
+        f.clickArrow(f.folder("docs"));
+        QVERIFY(f.view->isExpanded(f.folder("docs")));
+        f.click(f.file("docs/guide.txt"));
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("line 79")));
+        refresh();
+        QTRY_VERIFY(f.file("docs/guide.txt").isValid());
+        QCOMPARE(f.selected(), QModelIndexList{f.file("docs/guide.txt")});
+        child<QToolButton>(&w, "flatMode")->click();
+        Settings::instance().fileListMode = 0;
+    }
+
+    void fileListCollapseKeepsSelection() {
+        test::TestRepo r;
+        makeTreeRepo(r);
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        QTRY_COMPARE(diffFiles(&w).size(), 6);
+        auto *diff = child<DiffView>(&w, "diffView");
+        Files f(child<QTreeView>(&w, "fileList"));
+        child<QToolButton>(&w, "treeMode")->click();
+        const QModelIndex lib = f.folder("src/lib"), b = f.file("src/lib/b.c");
+        f.click(b);
+        QCOMPARE(diff->fileAtTop(), QStringLiteral("src/lib/b.c"));
+
+        // Collapsed: the folder is current, the file stays selected and the folder shows it.
+        f.clickArrow(lib);
+        QVERIFY(!f.view->isExpanded(lib));
+        QCOMPARE(f.view->currentIndex(), lib);
+        QCOMPARE(f.selected(), QModelIndexList{b});
+        // Scrolling the diff within the file changes nothing.
+        diff->verticalScrollBar()->setValue(diff->verticalScrollBar()->value() + 5);
+        QCOMPARE(diff->fileAtTop(), QStringLiteral("src/lib/b.c"));
+        QCOMPARE(f.selected(), QModelIndexList{b});
+        QCOMPARE(f.view->currentIndex(), lib);
+        // Into the next file, also inside: that file is selected, the folder still current.
+        diff->scrollToFile(QStringLiteral("src/lib/c.c"));
+        QCOMPARE(f.selectedPaths(), QStringList{"src/lib/c.c"});
+        QCOMPARE(f.view->currentIndex(), lib);
+        diff->scrollToFile(QStringLiteral("src/lib/b.c"));
+        QCOMPARE(f.selectedPaths(), QStringList{"src/lib/b.c"});
+        // Expanded again: the file is selected.
+        f.clickArrow(lib);
+        QVERIFY(f.view->isExpanded(lib));
+        QCOMPARE(f.selected(), QModelIndexList{b});
+        // Collapsed, the folder is tinted: lighter than a selected row, not the background.
+        auto colorAt = [&](const QModelIndex &i) {
+            QTest::mouseMove(diff->viewport(), QPoint(10, 10));   // no row under the mouse
+            QTest::qWait(30);
+            const QRect rect = f.view->visualRect(i);
+            return f.view->viewport()->grab().toImage().pixelColor(rect.right() - 2, rect.center().y());
+        };
+        const QColor selected = colorAt(b), base = f.view->palette().color(QPalette::Base);
+        f.clickArrow(lib);
+        const QColor tint = colorAt(lib);
+        shot(&w, QStringLiteral("13-collapsed-selection"));
+        QVERIFY2(tint != base && tint != selected && tint.lightness() > selected.lightness(),
+                 qPrintable(QStringLiteral("tint %1, selected %2, base %3").arg(tint.name(), selected.name(), base.name())));
+        f.clickArrow(lib);
+        // Collapsed, Down moves to the row below the folder, not to the top of the list.
+        f.clickArrow(lib);
+        f.view->setFocus();
+        QTest::keyClick(f.view, Qt::Key_Down);
+        QCOMPARE(f.view->currentIndex(), f.file("src/a.c"));
+        QCOMPARE(f.selected(), QModelIndexList{f.file("src/a.c")});
+        Settings::instance().fileListMode = 0;
+    }
+
+    void fileListFollowsDiff() {
+        test::TestRepo r;
+        makeTreeRepo(r);
+        const QString init = r.rev("HEAD~1");
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowActive(&w));
+        waitLoaded(&w);
+        QTRY_COMPARE(diffFiles(&w).size(), 6);
+        auto *diff = child<DiffView>(&w, "diffView");
+        Files f(child<QTreeView>(&w, "fileList"));
+
+        // Keys move the diff along.
+        f.click(f.file("README"));
+        f.view->setFocus();
+        QTest::keyClick(f.view, Qt::Key_Down);
+        QCOMPARE(f.view->currentIndex(), f.file("docs/guide.txt"));
+        QCOMPARE(diff->fileAtTop(), QStringLiteral("docs/guide.txt"));
+
+        // The diff scrolled while Shift is held (selecting text): still one row.
+        diff->setFocus();
+        QTest::keyPress(diff, Qt::Key_Shift, Qt::ShiftModifier);
+        QCOMPARE(QGuiApplication::keyboardModifiers(), Qt::ShiftModifier);
+        diff->scrollToFile(QStringLiteral("src/a.c"));
+        QTest::keyRelease(diff, Qt::Key_Shift, Qt::NoModifier);
+        QCOMPARE(f.selected(), QModelIndexList{f.file("src/a.c")});
+        QCOMPARE(f.view->currentIndex(), f.file("src/a.c"));
+        // ... or Ctrl.
+        QTest::keyPress(diff, Qt::Key_Control, Qt::ControlModifier);
+        diff->scrollToFile(QStringLiteral("src/lib/b.c"));
+        QTest::keyRelease(diff, Qt::Key_Control, Qt::NoModifier);
+        QCOMPARE(f.selected(), QModelIndexList{f.file("src/lib/b.c")});
+
+        // Another commit: its diff is shown from the top, "Comments" selected.
+        auto *list = child<QTreeView>(&w, "commitList");
+        list->setCurrentIndex(model(&w)->index(model(&w)->rowOf(Oid::fromHex(init)), 0));
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+line 3")));
+        QTest::qWait(50);
+        QCOMPARE(f.selected(), QModelIndexList{f.model->commentsIndex()});
+        QCOMPARE(f.view->currentIndex(), f.model->commentsIndex());
+    }
+
+    void fileListSelectionGoneOrScrolled() {
+        // Many files: the file list scrolls.
+        test::TestRepo r;
+        QList<QPair<QString, QByteArray>> base;
+        for (int d = 0; d < 8; ++d)
+            for (int i = 0; i < 6; ++i) base.append({QStringLiteral("d%1/f%2.txt").arg(d).arg(i), "one\n"});
+        r.commit("init", base);
+        for (const auto &f : std::as_const(base)) r.write(f.first, "two\n");
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        child<QTreeView>(&w, "commitList")->setCurrentIndex(model(&w)->index(0, 0));
+        QTRY_COMPARE(diffFiles(&w).size(), 48);
+        auto *diff = child<DiffView>(&w, "diffView");
+        Files f(child<QTreeView>(&w, "fileList"));
+        child<QToolButton>(&w, "treeMode")->click();
+        QScrollBar *sb = f.view->verticalScrollBar();
+        QVERIFY(sb->maximum() > 0);
+
+        // A refresh leaves the list where it was.
+        f.click(f.file("d4/f3.txt"));
+        sb->setValue(sb->maximum() / 2);
+        const int at = sb->value();
+        r.write("d0/f0.txt", "three\n");
+        w.currentTab()->refreshLocalChanges();
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+three")));
+        QTest::qWait(50);
+        QCOMPARE(sb->value(), at);
+        QCOMPARE(f.selected(), QModelIndexList{f.file("d4/f3.txt")});
+
+        // The file selected reverted: it leaves the list; the row of what the diff shows on top is
+        // selected. Staged, the same.
+        f.click(f.file("d5/f0.txt"));
+        r.write("d5/f0.txt", "one\n");
+        w.currentTab()->refreshLocalChanges();
+        QTRY_VERIFY(!diffFiles(&w).contains(QStringLiteral("d5/f0.txt")));
+        QTest::qWait(50);
+        QCOMPARE(f.selected(), QModelIndexList{f.model->indexOfPath(diff->fileAtTop())});
+        QVERIFY(f.selected().value(0).isValid());
+        QMetaObject::invokeMethod(diff, "fileActionRequested", Q_ARG(QString, "d4/f3.txt"), Q_ARG(int, DiffView::StageAction));
+        QTRY_VERIFY(!diffFiles(&w).contains(QStringLiteral("d4/f3.txt")));
+        QTest::qWait(50);
+        const QString top = diff->fileAtTop();
+        QCOMPARE(f.selected(), QModelIndexList{top.isEmpty() ? f.model->commentsIndex() : f.model->indexOfPath(top)});
+        QCOMPARE(f.view->currentIndex(), f.selected().value(0));
+        Settings::instance().fileListMode = 0;
+    }
+
+    void fileListCollapsedSubmodule() {
+        // A submodule's files selected, then the node collapsed ("Commits in between": they leave
+        // the diff): the submodule is selected.
+        test::TestRepo sub, r;
+        sub.commit("s1", {{"x.c", "1\n2\n3\n"}});
+        r.commit("init", {{"main.c", "m\n"}});
+        r.addSubmodule(sub.path(), "lib/sub");
+        r.commit("Add sub");
+        const QString s2 = sub.commit("Change x in sub", {{"x.c", "1\ntwo\n3\n"}});
+        r.moveSubmodule("lib/sub", s2);
+        r.commit("Bump sub");
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        child<Choice>(&w, "submoduleMode")->setCurrentIndex(DiffOptions::SubmoduleLog);
+        Files f(child<QTreeView>(&w, "fileList"));
+        QTRY_VERIFY(f.model->hasChildren(f.file("lib/sub")));
+        f.clickArrow(f.file("lib/sub"));
+        QTRY_VERIFY(f.file("lib/sub/x.c").isValid());
+        f.click(f.file("lib/sub/x.c"));
+        QCOMPARE(f.selected(), QModelIndexList{f.file("lib/sub/x.c")});
+        f.clickArrow(f.file("lib/sub"));
+        QTRY_VERIFY(!f.file("lib/sub/x.c").isValid());
+        QTest::qWait(50);
+        QCOMPARE(f.selected(), QModelIndexList{f.file("lib/sub")});
+        QCOMPARE(f.view->currentIndex(), f.file("lib/sub"));
+    }
+
+    void fileListOnlySelectedFolder() {
+        // "Selected files only" with a folder selected: a refresh keeps the folder selected, and
+        // scrolling the diff doesn't change the selection.
+        test::TestRepo r;
+        makeTreeRepo(r);
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        child<QTreeView>(&w, "commitList")->setCurrentIndex(model(&w)->index(0, 0));
+        QTRY_COMPARE(diffFiles(&w).size(), 6);
+        auto *diff = child<DiffView>(&w, "diffView");
+        Files f(child<QTreeView>(&w, "fileList"));
+        child<QToolButton>(&w, "treeMode")->click();
+        child<QCheckBox>(&w, "onlySelectedFiles")->setChecked(true);
+        f.click(f.folder("src/lib"));
+        QCOMPARE(diffFiles(&w), (QStringList{"src/lib/b.c", "src/lib/c.c"}));
+        r.write("src/lib/b.c", textLines("again", 80));
+        w.currentTab()->refreshLocalChanges();
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("again 3")));
+        QTest::qWait(50);
+        QCOMPARE(diffFiles(&w), (QStringList{"src/lib/b.c", "src/lib/c.c"}));
+        QCOMPARE(f.selected(), QModelIndexList{f.folder("src/lib")});
+        diff->scrollToTop();
+        QCOMPARE(f.selected(), QModelIndexList{f.folder("src/lib")});
+        diff->scrollToFile(QStringLiteral("src/lib/c.c"));
+        QCOMPARE(f.selected(), QModelIndexList{f.folder("src/lib")});
+        child<QCheckBox>(&w, "onlySelectedFiles")->setChecked(false);
+        Settings::instance().onlySelectedFiles = false;
         Settings::instance().fileListMode = 0;
     }
 
