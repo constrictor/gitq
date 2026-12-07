@@ -662,6 +662,61 @@ private slots:
         Settings::instance().fileListMode = 0;
     }
 
+    void fileListExpandedOnOtherCommit() {
+        // Folders collapsed stay collapsed while the same commit is shown (refreshes, a reload after
+        // staging); another commit shows all folders expanded.
+        test::TestRepo r;
+        makeTreeRepo(r);
+        const QString init = r.rev("HEAD~1");
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        auto *list = child<QTreeView>(&w, "commitList");
+        auto *diff = child<DiffView>(&w, "diffView");
+        Files f(child<QTreeView>(&w, "fileList"));
+        child<QToolButton>(&w, "treeMode")->click();
+        auto allExpanded = [&] {
+            for (const QModelIndex &i : f.model->allIndexes())
+                if (f.model->hasChildren(i) && !f.view->isExpanded(i)) return false;
+            return true;
+        };
+
+        // Local changes: collapsed folders stay so through a refresh and the reload after staging.
+        list->setCurrentIndex(model(&w)->index(0, 0));
+        QTRY_COMPARE(diffFiles(&w).size(), 6);
+        QVERIFY(allExpanded());
+        f.clickArrow(f.folder("docs"));
+        f.clickArrow(f.folder("src/lib"));
+        r.write("README", textLines("again", 80));
+        w.currentTab()->refreshLocalChanges();
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("again 3")));
+        QTest::qWait(50);
+        QVERIFY(!f.view->isExpanded(f.folder("docs")));
+        QVERIFY(!f.view->isExpanded(f.folder("src/lib")));
+        QMetaObject::invokeMethod(diff, "fileActionRequested", Q_ARG(QString, "src/z.c"), Q_ARG(int, DiffView::StageAction));
+        QTRY_VERIFY(model(&w)->rowOf(Oid::indexId()) >= 0);
+        QTRY_VERIFY(!diffFiles(&w).contains(QStringLiteral("src/z.c")) && f.folder("docs").isValid());
+        QTest::qWait(50);
+        QVERIFY(!f.view->isExpanded(f.folder("docs")));
+        QVERIFY(!f.view->isExpanded(f.folder("src/lib")));
+
+        // Another commit: all expanded.
+        list->setCurrentIndex(model(&w)->index(model(&w)->rowOf(Oid::fromHex(init)), 0));
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+line 3")));
+        QTest::qWait(50);
+        QVERIFY(f.folder("docs").isValid());
+        QVERIFY(allExpanded());
+        // Collapsed there, then the next commit: all expanded again.
+        f.clickArrow(f.folder("src"));
+        QVERIFY(!f.view->isExpanded(f.folder("src")));
+        list->setCurrentIndex(model(&w)->index(model(&w)->rowOf(Oid::fromHex(r.rev("HEAD"))), 0));
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+changed 3")));
+        QTest::qWait(50);
+        QVERIFY(allExpanded());
+        Settings::instance().fileListMode = 0;
+    }
+
     void fileListFollowsDiff() {
         test::TestRepo r;
         makeTreeRepo(r);

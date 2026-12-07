@@ -327,8 +327,10 @@ private:
     void selectFilesInList(const QStringList &paths);
     QSet<QString> m_expandedSubmodules;         // submodules whose files are shown (SubmoduleLog)
     QSet<QString> m_treeExpanded;               // Full tree mode: expanded folders
-    QSet<QString> m_collapsedFolders;           // Grouped / Tree modes: collapsed folders
-    QSet<QString> m_collapsedSubmodules;        // collapsed submodule nodes whose files are in the diff anyway
+    // Grouped / Tree modes, the commit shown: collapsed folders, collapsed submodule nodes whose
+    // files are in the diff anyway.
+    QSet<QString> m_collapsedFolders;
+    QSet<QString> m_collapsedSubmodules;
     bool m_selectFirstWhenDone = false;
     QList<Oid> m_history;
     int m_historyIndex = -1;

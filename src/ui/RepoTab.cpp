@@ -742,7 +742,6 @@ void RepoTab::startLoad(bool keepSelection) {
     m_fillingFiles = true;
     m_fileModel->setEntries({}, false);
     m_fillingFiles = false;
-    m_filesKey.clear();
     m_progress->show();
     m_loadTimer.start();
     m_loader->start(m_repoPath, m_opts);
@@ -1042,6 +1041,12 @@ void RepoTab::onDiffReady() {
     // on purpose is selected below, as is the top of another commit's diff.
     const bool newDiff = m_filesKey != diffKey();
     m_filesKey = diffKey();
+    if (newDiff) {
+        // Another commit: its folders all expanded (the same commit, reloaded or refreshed, keeps
+        // them as they were).
+        m_collapsedFolders.clear();
+        m_collapsedSubmodules.clear();
+    }
     QString shown;   // a file scrolled to
     {
         QScopedValueRollback rendering(m_renderingDiff, true);
