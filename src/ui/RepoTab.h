@@ -342,12 +342,11 @@ private:
     DiffResult onlySelectedDiff(const DiffResult &diff, bool *switched = nullptr);
     void onFileSelectionChanged();
     void selectFilesInList(const QStringList &paths);
+    // The file list's nodes for the commit shown (reset for another one, see startDiff()):
     QSet<QString> m_expandedSubmodules;         // submodules whose files are shown (SubmoduleLog)
     QSet<QString> m_treeExpanded;               // Full tree mode: expanded folders
-    // Grouped / Tree modes, the commit shown: collapsed folders, collapsed submodule nodes whose
-    // files are in the diff anyway.
-    QSet<QString> m_collapsedFolders;
-    QSet<QString> m_collapsedSubmodules;
+    QSet<QString> m_collapsedFolders;           // Grouped / Tree modes: collapsed folders
+    QSet<QString> m_collapsedSubmodules;        // collapsed submodule nodes whose files are in the diff anyway
     bool m_selectFirstWhenDone = false;
     QList<Oid> m_history;
     int m_historyIndex = -1;

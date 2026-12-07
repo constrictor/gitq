@@ -110,8 +110,9 @@ Selection: clicking a row or moving to it with the arrow keys shows its file in 
 its first file in the diff); scrolling the diff selects the file on top, unless the selection
 already holds it (the file, or a folder holding it). Refreshes, redisplays and mode changes keep the
 selection (in another mode, the same files); another commit's diff starts with "Comments" selected
-and all folders expanded, while the same commit (refreshed, or reloaded after staging) keeps the
-folders collapsed as they were.
+and every node as by default (folders expanded, in Full tree collapsed; submodules' files not shown
+with "Commits in between"), while the same commit (refreshed, or reloaded after staging) keeps the
+nodes as they were.
 Collapsing a node keeps what is selected inside it: the node becomes the current row and is tinted,
 and expanding it shows the rows still selected. With "Selected files only", the list picks the files
 and scrolling the diff leaves the selection alone.

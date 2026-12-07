@@ -714,6 +714,31 @@ private slots:
         QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+changed 3")));
         QTest::qWait(50);
         QVERIFY(allExpanded());
+
+        // Full tree: folders start collapsed on every commit, whatever was expanded before.
+        auto noneExpanded = [&] {
+            for (const QModelIndex &i : f.model->allIndexes())
+                if (f.model->hasChildren(i) && f.view->isExpanded(i)) return false;
+            return true;
+        };
+        child<QToolButton>(&w, "fullTreeMode")->click();
+        QTRY_VERIFY(!f.model->commentsIndex().isValid() && f.folder("docs").isValid());
+        QVERIFY(noneExpanded());
+        f.clickArrow(f.folder("docs"));
+        f.clickArrow(f.folder("src"));
+        QVERIFY(f.view->isExpanded(f.folder("src")));
+        list->setCurrentIndex(model(&w)->index(model(&w)->rowOf(Oid::fromHex(init)), 0));
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+line 3")));
+        QTest::qWait(50);
+        QVERIFY(f.folder("src").isValid());
+        QVERIFY(noneExpanded());
+        f.clickArrow(f.folder("src"));
+        QVERIFY(f.view->isExpanded(f.folder("src")));
+        list->setCurrentIndex(model(&w)->index(model(&w)->rowOf(Oid::fromHex(r.rev("HEAD"))), 0));
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+changed 3")));
+        QTest::qWait(50);
+        QVERIFY(noneExpanded());
+        child<QToolButton>(&w, "treeMode")->click();
         Settings::instance().fileListMode = 0;
     }
 
@@ -876,6 +901,19 @@ private slots:
         QTest::qWait(50);
         QCOMPARE(f.selected(), QModelIndexList{f.file("lib/sub")});
         QCOMPARE(f.view->currentIndex(), f.file("lib/sub"));
+
+        // Expanded, then another commit and back: collapsed, its files out of the diff again.
+        f.clickArrow(f.file("lib/sub"));
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+two")));
+        auto *list = child<QTreeView>(&w, "commitList");
+        list->setCurrentIndex(model(&w)->index(model(&w)->rowOf(Oid::fromHex(r.rev("HEAD~1"))), 0));
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("Add sub")) && !diffText(&w).contains(QStringLiteral("+two")));
+        list->setCurrentIndex(model(&w)->index(model(&w)->rowOf(Oid::fromHex(r.rev("HEAD"))), 0));
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("Change x in sub")));
+        QTest::qWait(100);
+        QVERIFY(!diffText(&w).contains(QStringLiteral("+two")));
+        QVERIFY(!f.view->isExpanded(f.file("lib/sub")));
+        QVERIFY(!f.file("lib/sub/x.c").isValid());
     }
 
     void fileListOnlySelectedFolder() {

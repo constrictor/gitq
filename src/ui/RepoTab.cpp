@@ -1001,6 +1001,15 @@ DiffOptions RepoTab::diffOptions() const {
 
 void RepoTab::startDiff() {
     if (m_rangeDiff ? !m_rangeValid : (!m_hasSelection || m_model->rowOf(m_selected) < 0)) return;
+    if (diffKey() != m_filesKey) {
+        // Another commit or range: every node of the file list as it is by default (folders
+        // expanded, in Full tree collapsed; submodules' files not shown with "Commits in between").
+        // The same one, refreshed or reloaded after staging, keeps them as they were.
+        m_collapsedFolders.clear();
+        m_collapsedSubmodules.clear();
+        m_expandedSubmodules.clear();
+        m_treeExpanded.clear();
+    }
     const quint64 seq = ++m_diffSeq;
     const QString path = m_repoPath;
     const DiffOptions opts = diffOptions();
@@ -1046,12 +1055,6 @@ void RepoTab::onDiffReady() {
     std::optional<ReloadKeep> reload;   // the same diff after the commit list was reloaded
     if (m_reloadKeep && m_reloadKeep->key == diffKey()) reload = m_reloadKeep;
     m_reloadKeep.reset();
-    if (newDiff) {
-        // Another commit: its folders all expanded (the same commit, reloaded or refreshed, keeps
-        // them as they were).
-        m_collapsedFolders.clear();
-        m_collapsedSubmodules.clear();
-    }
     QString shown;   // a file scrolled to
     {
         QScopedValueRollback rendering(m_renderingDiff, true);
