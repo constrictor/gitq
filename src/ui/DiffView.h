@@ -82,6 +82,9 @@ public:
     void scrollToFile(const QString &path);
     void scrollToTop();
     QString fileAtTop() const;
+    // The visual line where a file's diff starts (-1 if not shown): with the scroll bar's value
+    // (the line on top), where the view is within the file.
+    int fileTopLine(const QString &path) const;
     // Paths of the files shown, in order.
     QStringList files() const;
     DiffLineInfo lineInfoAt(const QPoint &viewportPos) const;

@@ -730,6 +730,8 @@ void RepoTab::startLoad(bool keepSelection) {
     m_model->setRefs(m_refs, Settings::instance().hideRemotes);
     m_pendingSelect.reset();
     if (keepSelection && m_hasSelection) m_pendingSelect = m_selected;
+    m_reloadKeep.reset();
+    if (keepSelection && m_hasSelection) m_reloadKeep = ReloadKeep{diffKey(), diffPlace(), saveFileSelection()};
     else if (!m_refs.head.isNull()) m_pendingSelect = m_refs.head;
     if (m_revealId) m_pendingSelect = m_revealId;
     m_selectFirstWhenDone = true;
@@ -1041,6 +1043,9 @@ void RepoTab::onDiffReady() {
     // on purpose is selected below, as is the top of another commit's diff.
     const bool newDiff = m_filesKey != diffKey();
     m_filesKey = diffKey();
+    std::optional<ReloadKeep> reload;   // the same diff after the commit list was reloaded
+    if (m_reloadKeep && m_reloadKeep->key == diffKey()) reload = m_reloadKeep;
+    m_reloadKeep.reset();
     if (newDiff) {
         // Another commit: its folders all expanded (the same commit, reloaded or refreshed, keeps
         // them as they were).
@@ -1050,7 +1055,7 @@ void RepoTab::onDiffReady() {
     QString shown;   // a file scrolled to
     {
         QScopedValueRollback rendering(m_renderingDiff, true);
-        const int keep = m_diff->verticalScrollBar()->value();
+        const DiffPlace place = diffPlace();
         showDiffHeader();
         m_diff->setMode(m_modeOld->isChecked() ? DiffView::ShowOld : m_modeNew->isChecked() ? DiffView::ShowNew : DiffView::ShowDiff);
         m_diff->setWordMode(DiffView::WordMode(m_wordDiff->currentIndex()));
@@ -1059,8 +1064,10 @@ void RepoTab::onDiffReady() {
         bool switched = false;
         m_diff->appendDiff(onlySelectedDiff(job.diff, &switched));
         m_diff->setFindSpec(m_findSpec);
-        // A refresh of the local changes shown: stay where we were (the header alone was too short).
-        if (job.seq == m_quietDiffSeq) m_diff->verticalScrollBar()->setValue(keep);
+        // A refresh of the local changes shown, or the same diff after a reload: stay where we were
+        // (the header alone was too short).
+        if (reload) restoreDiffPlace(reload->place);
+        else if (job.seq == m_quietDiffSeq) restoreDiffPlace(place);
         if (switched) {   // the files shown went away: show the next one from its start
             m_hunkAnchor.reset();
             m_diff->scrollToFile(m_onlyFiles.first());
@@ -1083,9 +1090,10 @@ void RepoTab::onDiffReady() {
             m_fileModel->setEntries(entries, false);
             m_filledFullTree = true;
             restoreFileExpansion();
-            restoreFileSelection(sel);
+            restoreFileSelection(reload ? reload->files : sel);
         } else {
             fillFileList();
+            if (reload) restoreFileSelection(reload->files);
             if (onlySelectedActive() && !m_onlyFiles.isEmpty()) {
                 // The files shown changed (they went away, or another diff): select them. Otherwise
                 // the selection stays as it was, a folder, say.
@@ -1340,6 +1348,19 @@ QModelIndex RepoTab::visibleFileIndex(QModelIndex idx) const {
     for (QModelIndex p = idx.parent(); p.isValid(); p = p.parent())
         if (!m_files->isExpanded(p)) idx = p;
     return idx;
+}
+
+RepoTab::DiffPlace RepoTab::diffPlace() const {
+    DiffPlace p;
+    p.value = m_diff->verticalScrollBar()->value();
+    p.file = m_diff->fileAtTop();
+    if (!p.file.isEmpty()) p.offset = p.value - m_diff->fileTopLine(p.file);
+    return p;
+}
+
+void RepoTab::restoreDiffPlace(const DiffPlace &p) {
+    const int line = p.file.isEmpty() ? -1 : m_diff->fileTopLine(p.file);
+    m_diff->verticalScrollBar()->setValue(line >= 0 ? line + p.offset : p.value);
 }
 
 QString RepoTab::fileNodeKey(const QModelIndex &idx) {

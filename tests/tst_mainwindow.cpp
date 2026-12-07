@@ -717,6 +717,46 @@ private slots:
         Settings::instance().fileListMode = 0;
     }
 
+    void fileListKeptThroughStaging() {
+        // Staging keeps the diff where it was and the file selection, also when the index row
+        // appears (the commit list is reloaded) and when a file above the one on screen goes.
+        test::TestRepo r;
+        makeTreeRepo(r);
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        auto *list = child<QTreeView>(&w, "commitList");
+        auto *diff = child<DiffView>(&w, "diffView");
+        Files f(child<QTreeView>(&w, "fileList"));
+        child<QToolButton>(&w, "treeMode")->click();
+        list->setCurrentIndex(model(&w)->index(0, 0));
+        QTRY_COMPARE(diffFiles(&w).size(), 6);
+        f.click(f.file("src/lib/b.c"));
+        f.clickArrow(f.folder("docs"));
+        diff->verticalScrollBar()->setValue(diff->verticalScrollBar()->value() + 10);
+        const int offset = diff->verticalScrollBar()->value() - diff->fileTopLine("src/lib/b.c");
+        QCOMPARE(offset, 10);
+        auto stage = [&](const QString &path) {
+            QMetaObject::invokeMethod(diff, "fileActionRequested", Q_ARG(QString, path), Q_ARG(int, DiffView::StageAction));
+            QTRY_VERIFY(!diffFiles(&w).contains(path));
+            QTRY_VERIFY(model(&w)->rowOf(Oid::indexId()) >= 0 && f.file("src/lib/b.c").isValid());
+            QTest::qWait(100);
+        };
+        // A file after it: the index row appears, the commit list is reloaded.
+        stage(QStringLiteral("src/z.c"));
+        QCOMPARE(diff->fileAtTop(), QStringLiteral("src/lib/b.c"));
+        QCOMPARE(diff->verticalScrollBar()->value() - diff->fileTopLine("src/lib/b.c"), offset);
+        QCOMPARE(f.selected(), QModelIndexList{f.file("src/lib/b.c")});
+        QVERIFY(!f.view->isExpanded(f.folder("docs")));
+        // A file before it.
+        stage(QStringLiteral("README"));
+        QCOMPARE(diff->fileAtTop(), QStringLiteral("src/lib/b.c"));
+        QCOMPARE(diff->verticalScrollBar()->value() - diff->fileTopLine("src/lib/b.c"), offset);
+        QCOMPARE(f.selected(), QModelIndexList{f.file("src/lib/b.c")});
+        Settings::instance().fileListMode = 0;
+    }
+
     void fileListFollowsDiff() {
         test::TestRepo r;
         makeTreeRepo(r);

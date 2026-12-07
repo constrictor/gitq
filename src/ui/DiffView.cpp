@@ -1630,6 +1630,12 @@ QStringList DiffView::files() const {
     return out;
 }
 
+int DiffView::fileTopLine(const QString &path) const {
+    for (auto it = m_fileStarts.cbegin(); it != m_fileStarts.cend(); ++it)
+        if (it.value().path == path) return document()->findBlockByNumber(it.key()).firstLineNumber();
+    return -1;
+}
+
 QString DiffView::fileAtTop() const {
     int top = firstVisibleBlock().blockNumber();
     auto it = m_fileStarts.upperBound(top);

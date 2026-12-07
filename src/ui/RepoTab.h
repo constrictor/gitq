@@ -318,6 +318,23 @@ private:
     // The diff is being rendered again (its scroll position kept): not a scroll by the user.
     bool m_renderingDiff = false;
     QString m_filesKey;   // diffKey() of the diff the file list was last filled for
+    // Where the diff is: the file on top and the lines into it (or the scroll value, above the
+    // files), to come back to it once it is rendered again with files added or gone.
+    struct DiffPlace {
+        QString file;
+        int offset = 0;
+        int value = 0;
+    };
+    DiffPlace diffPlace() const;
+    void restoreDiffPlace(const DiffPlace &p);
+    // The commit list is reloaded (after staging, say): the place in the diff and the file list's
+    // selection, for when the same diff is shown again.
+    struct ReloadKeep {
+        QString key;
+        DiffPlace place;
+        FileSelection files;
+    };
+    std::optional<ReloadKeep> m_reloadKeep;
     bool m_filledFullTree = false;   // the file list holds all files of the commit (Full tree)
     bool onlySelectedActive() const;
     QString diffKey() const;
