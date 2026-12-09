@@ -18,6 +18,7 @@
 #include <QPushButton>
 #include <QClipboard>
 #include <QScrollBar>
+#include <QSignalSpy>
 #include <QTextBlock>
 #include <QComboBox>
 #include <QFileInfo>
@@ -520,6 +521,43 @@ private slots:
             }
         }
         Settings::instance().fileListMode = 0;
+    }
+
+    void copyPathFromFileHeader() {
+        // The button after the path in a file's header bar copies the path, also on the sticky
+        // header (where a click elsewhere goes back to the file's start).
+        test::TestRepo r;
+        makeTreeRepo(r);
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        QTRY_COMPARE(diffFiles(&w).size(), 6);
+        auto *diff = child<DiffView>(&w, "diffView");
+        QSignalSpy status(diff, &DiffView::statusMessage);
+        const QString path = QStringLiteral("src/lib/b.c");
+
+        diff->scrollToFile(path);
+        const QRectF own = diff->copyPathButton(path);
+        QVERIFY(!own.isNull());
+        QVERIFY(diff->copyPathButton(QStringLiteral("src/a.c")).isNull());   // scrolled away
+        QTest::mouseMove(diff->viewport(), own.center().toPoint());
+        shot(&w, QStringLiteral("22-copy-path"));
+        QApplication::clipboard()->clear();
+        QTest::mouseClick(diff->viewport(), Qt::LeftButton, {}, own.center().toPoint());
+        QCOMPARE(QApplication::clipboard()->text(), path);
+        QCOMPARE(status.size(), 1);
+        QCOMPARE(status.first().first().toString(), QStringLiteral("Copied path src/lib/b.c"));
+
+        QVERIFY(diff->scrollToLine(path, 30, true));
+        QVERIFY(diff->fileTopLine(path) < diff->verticalScrollBar()->value());   // the header is sticky
+        const int scroll = diff->verticalScrollBar()->value();
+        const QRectF sticky = diff->copyPathButton(path);
+        QVERIFY(!sticky.isNull());
+        QApplication::clipboard()->clear();
+        QTest::mouseClick(diff->viewport(), Qt::LeftButton, {}, sticky.center().toPoint());
+        QCOMPARE(QApplication::clipboard()->text(), path);
+        QCOMPARE(diff->verticalScrollBar()->value(), scroll);
     }
 
     void fileListSelectionSurvivesRefill() {

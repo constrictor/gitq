@@ -80,8 +80,9 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   author and committer with relative and exact dates, the commit id (click to copy), the commit's ref
   labels, clickable Parent/Child links and Branches / Follows / Precedes (computed in the background);
   then the message and the diff. Merges show a combined (`--cc`) diff. Each file starts with a header bar
-  (status badge, directory and file name, +added / −removed lines and a five-block bar); the header of
-  the file being read sticks to the top of the pane, and clicking it goes back to the file's start.
+  (status badge, directory and file name with a button after it that copies the path, +added / −removed
+  lines and a five-block bar); the header of the file being read sticks to the top of the pane, and
+  clicking it goes back to the file's start.
   Removed and added lines have tinted backgrounds (the text keeps its colour, the +/- marks take the
   line's); in a removed line and the most similar added line the changed words get a stronger tint.
   Code is syntax highlighted by a small built-in highlighter (keywords, types, strings, comments,

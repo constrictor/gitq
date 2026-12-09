@@ -162,6 +162,10 @@ double drawChangeBar(QPainter *p, double right, double cy, double size, int adde
     const QColor none = Settings::mix(Settings::instance().bgColor, Settings::instance().fgColor, 0.2);
     for (int i = 4; i >= 0; --i) {
         right -= size;
+        if (!p) {   // measuring only
+            right -= 0.5;
+            continue;
+        }
         const QRectF block(right, cy - size / 2, size - 1.5, size - 1.5);
         if (!onSelection.isValid()) {
             p->fillRect(block, total == 0 ? none : i < green ? addedColor() : removedColor());

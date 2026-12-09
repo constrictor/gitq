@@ -91,6 +91,8 @@ gitq fills the gap with a fast, focused history browser that:
   the nearest tags before/after it (computed in the background).
 - Unified or side-by-side diff with configurable context and whitespace handling, word-level diff
   modes, syntax highlighting, and views of the old or new file version. Merge commits show a combined diff.
+- Each file's diff starts with a header bar (status, path, line counts); the bar of the file being
+  read sticks to the top, and a button after the path copies it to the clipboard.
 - Search within the diff.
 - Submodule changes: the submodule's commits between the two recorded commits, and optionally its
   file changes shown inline as files under the submodule's path (by expanding the submodule's node

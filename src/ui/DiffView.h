@@ -96,6 +96,9 @@ public:
     int hunkCount(const QString &path) const;
     std::optional<int> hunkLineOffset(const QString &path, int hunk) const;
     bool scrollToHunk(const QString &path, int hunk, int lineOffset);
+    // The button after the path in the header bar of the file at `path` that copies the path, in
+    // viewport coordinates (the sticky header's when it covers the file's own bar); null if not shown.
+    QRectF copyPathButton(const QString &path) const;
 
     // Diff-pane search (gitk's "Search" field).
     void setSearchText(const QString &text);
@@ -168,8 +171,23 @@ private:
         QRectF rect;
         QString path;
         int hunk = -1;      // -1: a file button
-        int action = 0;
+        int action = 0;     // Action, or CopyPathButton
     };
+    // Button::action of the button after a header bar's path, which copies the path.
+    static constexpr int CopyPathButton = 0x100;
+    // Where the parts of a file header bar go.
+    struct HeaderLayout {
+        QRectF badge;            // status badge (null: none)
+        double pathX = 0;        // the path: dimmed directory, then the file name in bold
+        double dirWidth = 0;
+        QString dir, name;       // as shown (elided); both empty when there is no room
+        QRectF copy;             // the copy button after the name (null: no room)
+    };
+    HeaderLayout headerLayout(const QRectF &r, const FileHeader &h) const;
+    // The right end of a header bar: buttons, line counts and change bar or "binary", "submodule".
+    // Paints them unless `p` is null; returns their left edge.
+    double headerRightParts(QPainter *p, const QRectF &r, const FileHeader &h) const;
+    std::optional<Button> copyButton(const QRectF &r, const FileHeader &h) const;
     // The actions offered for a file / for its hunks with the current action set.
     int fileActionsFor(const FileDiff &f) const;
     int hunkActionsFor(const FileDiff &f) const;

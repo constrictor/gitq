@@ -883,10 +883,87 @@ QRectF DiffView::stickyHeader(FileHeader *out) const {
     return QRectF(0, y, viewport()->width(), hr.height());
 }
 
+DiffView::HeaderLayout DiffView::headerLayout(const QRectF &r, const FileHeader &h) const {
+    const QFont font = Settings::instance().uiFont;
+    const QFontMetricsF fm(font);
+    HeaderLayout l;
+    double x = r.left() + 8 + document()->documentMargin();
+    const double cy = r.center().y();
+    const double s = qMin(r.height() - 6, fm.height() + 2);   // the badge's and copy button's size
+    if (!h.status.isNull()) {
+        l.badge = QRectF(x, cy - s / 2, s, s);
+        x += s + 8;
+    }
+    l.pathX = x;
+
+    // The path, directory dimmed and file name in bold, then the copy button.
+    constexpr double gap = 4;
+    const double avail = headerRightParts(nullptr, r, h) - x - gap - s;
+    if (avail <= 10) return l;
+    QFont bold = font;
+    bold.setBold(true);
+    const QFontMetricsF bm(bold);
+    const int slash = int(h.title.lastIndexOf(QLatin1Char('/')));
+    QString dir = h.title.contains(QStringLiteral(" → ")) || slash < 0 ? QString() : h.title.left(slash + 1);
+    QString name = dir.isEmpty() ? h.title : h.title.mid(slash + 1);
+    const double nw = bm.horizontalAdvance(name);
+    if (nw >= avail) {
+        name = bm.elidedText(name, Qt::ElideLeft, avail);
+        dir.clear();
+    } else {
+        dir = fm.elidedText(dir, Qt::ElideLeft, avail - nw);
+    }
+    l.dir = dir;
+    l.name = name;
+    l.dirWidth = fm.horizontalAdvance(dir);
+    l.copy = QRectF(x + l.dirWidth + bm.horizontalAdvance(name) + gap, cy - s / 2, s, s);
+    return l;
+}
+
+double DiffView::headerRightParts(QPainter *p, const QRectF &r, const FileHeader &h) const {
+    const Settings &st = Settings::instance();
+    const QColor bg = st.fileSepBgColor;
+    const QColor dim = Settings::mix(st.fgColor, bg, 0.45);
+    const QFontMetricsF fm(st.uiFont);
+    double right = r.right() - 10;
+    for (const Button &b : headerButtons(r, h)) {
+        if (p) paintButton(p, b, bg);
+        right = qMin(right, b.rect.left() - 14);
+    }
+    if (p) p->setFont(st.uiFont);
+    // `t` ending at `right`, which moves to its left edge.
+    auto text = [&](const QString &t, const QColor &color) {
+        const double w = fm.horizontalAdvance(t);
+        right -= w;
+        if (!p) return;
+        p->setPen(color);
+        p->drawText(QRectF(right, r.top(), w + 1, r.height()), Qt::AlignVCenter, t);
+    };
+    // Line counts and a five-block bar, or "binary".
+    if (h.binary) {
+        text(tr("binary"), dim);
+        right -= 10;
+    } else if (h.added || h.removed) {
+        if (h.submodule) {
+            text(tr("%1 commits").arg(h.added + h.removed), dim);
+        } else {
+            right = drawChangeBar(p, right, r.center().y(), qMax(5.0, fm.height() * 0.5), h.added, h.removed) - 8;
+            text(QStringLiteral("−%1").arg(h.removed), removedColor());
+            right -= 6;
+            text(QStringLiteral("+%1").arg(h.added), addedColor());
+        }
+        right -= 12;
+    }
+    if (h.submodule) {
+        text(tr("submodule"), dim);
+        right -= 12;
+    }
+    return right;
+}
+
 void DiffView::paintFileHeader(QPainter *p, const QRectF &r, const FileHeader &h) const {
     const Settings &st = Settings::instance();
     const QColor bg = st.fileSepBgColor, fg = st.fgColor;
-    const QColor dim = Settings::mix(fg, bg, 0.45);
     p->save();
     p->setRenderHint(QPainter::Antialiasing, true);
     p->fillRect(r, bg);
@@ -894,83 +971,21 @@ void DiffView::paintFileHeader(QPainter *p, const QRectF &r, const FileHeader &h
     p->drawLine(QPointF(r.left(), r.top() + 0.5), QPointF(r.right(), r.top() + 0.5));
     p->drawLine(QPointF(r.left(), r.bottom() - 0.5), QPointF(r.right(), r.bottom() - 0.5));
 
+    const HeaderLayout l = headerLayout(r, h);
     QFont font = st.uiFont;
-    const QFontMetricsF fm(font);
-    double x = r.left() + 8 + document()->documentMargin();
-    const double cy = r.center().y();
-
-    // Status badge.
-    if (!h.status.isNull()) {
-        const double s = qMin(r.height() - 6, fm.height() + 2);
-        p->setFont(font);
-        drawStatusBadge(p, QRectF(x, cy - s / 2, s, s), h.status);
-        x += s + 8;
-    }
-
-    // Right side: buttons, then line counts and a five-block bar, or "binary".
-    double right = r.right() - 10;
-    const QList<Button> buttons = headerButtons(r, h);
-    for (const Button &b : buttons) {
-        paintButton(p, b, bg);
-        right = qMin(right, b.rect.left() - 14);
-    }
     p->setFont(font);
-    if (h.binary) {
-        const QString t = tr("binary");
-        right -= fm.horizontalAdvance(t);
-        p->setPen(dim);
-        p->drawText(QRectF(right, r.top(), fm.horizontalAdvance(t) + 1, r.height()), Qt::AlignVCenter, t);
-        right -= 10;
-    } else if (h.added || h.removed) {
-        const QColor plus = addedColor(), minus = removedColor();
-        if (!h.submodule) right = drawChangeBar(p, right, cy, qMax(5.0, fm.height() * 0.5), h.added, h.removed) - 8;
-        const QString m = h.submodule ? tr("%1 commits").arg(h.added + h.removed) : QStringLiteral("−%1").arg(h.removed);
-        const QString a = QStringLiteral("+%1").arg(h.added);
-        if (h.submodule) {
-            right -= fm.horizontalAdvance(m);
-            p->setPen(dim);
-            p->drawText(QRectF(right, r.top(), fm.horizontalAdvance(m) + 1, r.height()), Qt::AlignVCenter, m);
-        } else {
-            right -= fm.horizontalAdvance(m);
-            p->setPen(minus);
-            p->drawText(QRectF(right, r.top(), fm.horizontalAdvance(m) + 1, r.height()), Qt::AlignVCenter, m);
-            right -= fm.horizontalAdvance(a) + 6;
-            p->setPen(plus);
-            p->drawText(QRectF(right, r.top(), fm.horizontalAdvance(a) + 1, r.height()), Qt::AlignVCenter, a);
-        }
-        right -= 12;
-    }
-    if (h.submodule) {
-        const QString t = tr("submodule");
-        right -= fm.horizontalAdvance(t);
-        p->setPen(dim);
-        p->drawText(QRectF(right, r.top(), fm.horizontalAdvance(t) + 1, r.height()), Qt::AlignVCenter, t);
-        right -= 12;
-    }
-
-    // The path: directory dimmed, file name in bold.
-    const double avail = right - x;
-    if (avail > 10) {
-        QFont bold = font;
-        bold.setBold(true);
-        const QFontMetricsF bm(bold);
-        const int slash = int(h.title.lastIndexOf(QLatin1Char('/')));
-        QString dir = h.title.contains(QStringLiteral(" → ")) || slash < 0 ? QString() : h.title.left(slash + 1);
-        QString name = dir.isEmpty() ? h.title : h.title.mid(slash + 1);
-        const double nw = bm.horizontalAdvance(name);
-        if (nw >= avail) {
-            name = bm.elidedText(name, Qt::ElideLeft, avail);
-            dir.clear();
-        } else {
-            dir = fm.elidedText(dir, Qt::ElideLeft, avail - nw);
-        }
+    if (!l.badge.isNull()) drawStatusBadge(p, l.badge, h.status);
+    headerRightParts(p, r, h);
+    if (!l.copy.isNull()) {
         p->setFont(font);
-        p->setPen(dim);
-        const double dw = fm.horizontalAdvance(dir);
-        p->drawText(QRectF(x, r.top(), dw + 1, r.height()), Qt::AlignVCenter, dir);
-        p->setFont(bold);
+        p->setPen(Settings::mix(fg, bg, 0.45));
+        p->drawText(QRectF(l.pathX, r.top(), l.dirWidth + 1, r.height()), Qt::AlignVCenter, l.dir);
+        font.setBold(true);
+        p->setFont(font);
         p->setPen(fg);
-        p->drawText(QRectF(x + dw, r.top(), avail - dw, r.height()), Qt::AlignVCenter, name);
+        const double nameX = l.pathX + l.dirWidth;
+        p->drawText(QRectF(nameX, r.top(), l.copy.left() - nameX, r.height()), Qt::AlignVCenter, l.name);
+        if (auto b = copyButton(r, h)) paintButton(p, *b, bg);
     }
     p->restore();
 }
@@ -1013,6 +1028,7 @@ bool DiffView::viewportEvent(QEvent *e) {
             case UnstageAction: tip = b->hunk >= 0 ? tr("Take this hunk out of the index") : tr("Take the file's changes out of the index"); break;
             case DiscardAction: tip = b->hunk >= 0 ? tr("Revert this hunk in the work tree") : tr("Revert the file in the work tree to the index"); break;
             case DeleteAction: tip = tr("Delete this untracked file"); break;
+            case CopyPathButton: tip = tr("Copy the path %1").arg(b->path); break;
             }
             QToolTip::showText(he->globalPos(), tip, viewport());
             return true;
@@ -1822,6 +1838,13 @@ QString DiffView::actionLabel(int action, bool hunk) {
 
 namespace {
 
+// Puts `text` on the clipboard and, where there is one, the selection (middle-click paste).
+void copyText(const QString &text) {
+    QClipboard *cb = QApplication::clipboard();
+    cb->setText(text);
+    if (cb->supportsSelection()) cb->setText(text, QClipboard::Selection);
+}
+
 QFont buttonFont() {
     QFont f = Settings::instance().uiFont;
     if (f.pointSizeF() > 0) f.setPointSizeF(f.pointSizeF() * 0.9);
@@ -1872,21 +1895,42 @@ QList<DiffView::Button> DiffView::visibleButtons() const {
         const QRectF r = blockBoundingGeometry(b).translated(offset);
         if (r.top() > viewport()->height()) break;
         const int n = b.blockNumber();
-        if (auto fs = m_fileStarts.constFind(n); fs != m_fileStarts.cend())
-            out += headerButtons(QRectF(0, r.top(), viewport()->width(), r.height()), fs.value());
+        if (auto fs = m_fileStarts.constFind(n); fs != m_fileStarts.cend()) {
+            const QRectF bar(0, r.top(), viewport()->width(), r.height());
+            out += headerButtons(bar, fs.value());
+            if (auto c = copyButton(bar, fs.value())) out += *c;
+        }
         if (auto ha = m_hunkActions.constFind(n); ha != m_hunkActions.cend() && n < m_meta.size())
             out += hunkButtons(r, m_meta[n].path, m_meta[n].hunk, ha.value());
     }
     return out;
 }
 
+std::optional<DiffView::Button> DiffView::copyButton(const QRectF &r, const FileHeader &h) const {
+    const QRectF rect = headerLayout(r, h).copy;
+    if (rect.isNull() || h.path.isEmpty()) return std::nullopt;
+    return Button{rect, h.path, -1, CopyPathButton};
+}
+
+QRectF DiffView::copyPathButton(const QString &path) const {
+    FileHeader h;
+    const QRectF sticky = stickyHeader(&h);
+    if (!sticky.isNull() && h.path == path) {
+        const auto b = copyButton(sticky, h);
+        return b ? b->rect : QRectF();
+    }
+    for (const Button &b : visibleButtons())
+        if (b.action == CopyPathButton && b.path == path && (sticky.isNull() || !sticky.intersects(b.rect))) return b.rect;
+    return {};
+}
+
 std::optional<DiffView::Button> DiffView::buttonAt(const QPointF &pos) const {
-    if (m_actionSet == NoActions) return std::nullopt;
     FileHeader h;
     const QRectF sticky = stickyHeader(&h);
     if (!sticky.isNull() && sticky.contains(pos)) {   // the sticky header covers what is under it
         for (const Button &b : headerButtons(sticky, h))
             if (b.rect.contains(pos)) return b;
+        if (auto c = copyButton(sticky, h); c && c->rect.contains(pos)) return c;
         return std::nullopt;
     }
     for (const Button &b : visibleButtons())
@@ -1897,6 +1941,21 @@ std::optional<DiffView::Button> DiffView::buttonAt(const QPointF &pos) const {
 void DiffView::paintButton(QPainter *p, const Button &b, const QColor &base) const {
     const Settings &st = Settings::instance();
     const bool hover = b.rect == m_hoverButton;
+    if (b.action == CopyPathButton) {
+        // Just the glyph, dimmed; hovered, in the text colour on a tinted square.
+        if (hover) {
+            p->save();
+            p->setRenderHint(QPainter::Antialiasing, true);
+            p->setPen(Qt::NoPen);
+            p->setBrush(Settings::mix(base, st.fgColor, 0.12));
+            p->drawRoundedRect(b.rect, b.rect.height() * 0.25, b.rect.height() * 0.25);
+            p->restore();
+        }
+        const double inset = b.rect.height() * 0.08;
+        drawGlyph(p, Glyph::Copy, b.rect.adjusted(inset, inset, -inset, -inset),
+                  hover ? st.fgColor : Settings::mix(st.fgColor, base, 0.35));
+        return;
+    }
     const bool danger = b.action == DiscardAction || b.action == DeleteAction;
     p->save();
     p->setRenderHint(QPainter::Antialiasing, true);
@@ -1937,8 +1996,14 @@ void DiffView::mouseReleaseEvent(QMouseEvent *e) {
         const auto b = buttonAt(e->position());
         if (e->button() == Qt::LeftButton && b && b->path == pressed.path && b->hunk == pressed.hunk &&
             b->action == pressed.action) {
-            if (b->hunk >= 0) emit hunkActionRequested(b->path, b->hunk, b->action);
-            else emit fileActionRequested(b->path, b->action);
+            if (b->action == CopyPathButton) {
+                copyText(b->path);
+                emit statusMessage(tr("Copied path %1").arg(b->path), 3000);
+            } else if (b->hunk >= 0) {
+                emit hunkActionRequested(b->path, b->hunk, b->action);
+            } else {
+                emit fileActionRequested(b->path, b->action);
+            }
         }
         return;
     }
@@ -1948,8 +2013,7 @@ void DiffView::mouseReleaseEvent(QMouseEvent *e) {
     if (href.startsWith(QLatin1String("commit:"))) {
         emit commitLinkActivated(Oid::fromHex(href.mid(7)));
     } else if (href.startsWith(QLatin1String("copy:"))) {
-        QApplication::clipboard()->setText(href.mid(5));
-        if (QApplication::clipboard()->supportsSelection()) QApplication::clipboard()->setText(href.mid(5), QClipboard::Selection);
+        copyText(href.mid(5));
         emit statusMessage(tr("Copied commit ID %1").arg(href.mid(5)), 3000);
     } else if (href.startsWith(QLatin1String("subcommit:"))) {
         const QString rest = href.mid(10);
