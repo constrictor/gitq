@@ -30,6 +30,7 @@
 #include <QTabBar>
 #include <QToolButton>
 #include <QRadioButton>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSpinBox>
 #include <QStandardPaths>
@@ -1434,6 +1435,65 @@ private slots:
         child<QToolButton>(&w, "viewUnified")->click();
         QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+int x = 3;")));
         QVERIFY(!Settings::instance().sideBySide);
+    }
+
+    // The font settings can carry another DPI than the screen the diff is on (seen with fractional
+    // display scaling): side by side, the new side's text still starts right after its numbers.
+    void sideBySideFontDpi() {
+        Settings &st = Settings::instance();
+        const QFont textFont = st.textFont, uiFont = st.uiFont;
+        auto restore = qScopeGuard([&] {
+            st.textFont = textFont;
+            st.uiFont = uiFont;
+            st.sideBySide = false;
+        });
+        QImage dpi120(1, 1, QImage::Format_RGB32);
+        dpi120.setDotsPerMeterX(qRound(120 / 0.0254));
+        dpi120.setDotsPerMeterY(qRound(120 / 0.0254));
+        st.textFont = QFont(textFont, &dpi120);
+        st.uiFont = QFont(uiFont, &dpi120);
+
+        MainWindow w(repo->path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        selectId(&w, fixId);
+        auto *diff = child<DiffView>(&w, "diffView");
+        QVERIFY(QFontMetricsF(st.textFont).horizontalAdvance(QLatin1Char(' ')) !=
+                QFontMetricsF(st.textFont, diff->viewport()).horizontalAdvance(QLatin1Char(' ')));
+        child<QToolButton>(&w, "viewSplit")->click();
+        // Empty if the row of "int x = 3;" lines up, else what is wrong.
+        auto misaligned = [&]() -> QString {
+            const QTextBlock block = diff->document()->find(QStringLiteral("int x = 3;")).block();
+            if (!block.isValid() || !block.text().contains(QStringLiteral("int x = 1;")))
+                return QStringLiteral("no row");
+            QTextCursor c(block);
+            c.setPosition(block.position() + int(block.text().indexOf(QStringLiteral("int x = 3;"))));
+            const QRect r = diff->cursorRect(c);
+            const int x = r.left(), y = r.top() + 1;
+            if (diff->lineInfoAt(QPoint(x + 2, r.center().y())).kind != QLatin1Char('+'))
+                return QStringLiteral("text at %1 is not the new side").arg(x);
+            const double cw = QFontMetricsF(diff->font()).horizontalAdvance(QLatin1Char(' '));
+            const QImage img = diff->viewport()->grab().toImage();
+            const double dpr = img.devicePixelRatio();
+            auto at = [&](double px) { return QColor(img.pixel(int(px * dpr), int(y * dpr))); };
+            // Just left of the text: the new side; a character further left: the numbers' strip.
+            if (at(x - 2) != QColor(st.diffNewBg.rgb()))
+                return QStringLiteral("left of the text (%1) is %2").arg(x).arg(at(x - 2).name());
+            if (at(x - cw - 2) != QColor(Settings::mix(st.diffNewBg, st.diffNewColor, 0.22).rgb()))
+                return QStringLiteral("a character left of the text (%1) is %2").arg(x).arg(at(x - cw - 2).name());
+            if (diff->horizontalScrollBar()->maximum() != 0) return QStringLiteral("scrolls sideways");
+            return {};
+        };
+        QTRY_COMPARE(misaligned(), QString());
+        shot(&w, QStringLiteral("11-side-by-side-dpi"));
+        // Zoomed out (Ctrl+wheel): laid out again for the smaller text.
+        const int width = diff->document()->find(QStringLiteral("int x = 3;")).block().text().size();
+        diff->zoomOut(2);
+        QTRY_VERIFY(diff->document()->find(QStringLiteral("int x = 3;")).block().text().size() > width);
+        QTRY_COMPARE(misaligned(), QString());
+        child<QToolButton>(&w, "viewUnified")->click();
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+int x = 3;")));
     }
 
     void changedWords() {

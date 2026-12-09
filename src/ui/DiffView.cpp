@@ -92,14 +92,17 @@ class HeaderObjects : public QObject, public QTextObjectInterface {
 public:
     explicit HeaderObjects(DiffView *view) : QObject(view), m_view(view) {}
 
-    static int indent(const QFont &font) { return int(QFontMetrics(font).height() * 2.6) + 18; }
+    // Fonts are measured on the viewport they are painted on (their own DPI can differ from it).
+    static int indent(const QFont &font, const QPaintDevice *device) {
+        return int(QFontMetrics(font, device).height() * 2.6) + 18;
+    }
 
     QSizeF intrinsicSize(QTextDocument *, int, const QTextFormat &format) override {
         const QFont font = format.toCharFormat().font();
         const QFontMetrics fm(font);
         const int h = fm.height() + 4;
         switch (format.intProperty(kKindProp)) {
-        case SpacerObject: return QSizeF(indent(Settings::instance().uiFont), 1);
+        case SpacerObject: return QSizeF(indent(Settings::instance().uiFont, m_view->viewport()), 1);
         case PillObject: {
             const int i = format.intProperty(kIndexProp);
             if (i < 0 || i >= m_view->m_cardPills.size()) return {};
@@ -134,7 +137,7 @@ public:
             p->setFont(mono);
             p->setPen(fg);
             const QString id = m_view->m_cardId.left(10);
-            const int tw = QFontMetrics(mono).horizontalAdvance(id);
+            const int tw = QFontMetrics(mono, m_view->viewport()).horizontalAdvance(id);
             p->drawText(QRectF(rect.left() + pad, rect.top(), tw + 1, h), Qt::AlignVCenter | Qt::AlignLeft, id);
             const double icon = h * 0.6;
             drawGlyph(p, Glyph::Copy, QRectF(rect.left() + pad + tw + pad * 0.7, rect.top() + (h - icon) / 2, icon, icon),
@@ -155,8 +158,8 @@ private:
     int chipWidth(const QFont &font) const {
         const int h = QFontMetrics(font).height() + 4;
         const int pad = h / 3;
-        return pad + QFontMetrics(chipFont(font)).horizontalAdvance(m_view->m_cardId.left(10)) + int(pad * 0.7) +
-               int(h * 0.6) + pad;
+        const int tw = QFontMetrics(chipFont(font), m_view->viewport()).horizontalAdvance(m_view->m_cardId.left(10));
+        return pad + tw + int(pad * 0.7) + int(h * 0.6) + pad;
     }
 
     DiffView *m_view;
@@ -384,7 +387,7 @@ DiffView::DiffView(QWidget *parent) : QPlainTextEdit(parent) {
 void DiffView::applyFonts() {
     const Settings &st = Settings::instance();
     setFont(st.textFont);
-    setTabStopDistance(QFontMetricsF(st.textFont).horizontalAdvance(QLatin1Char(' ')) * qMax(1, st.tabStop));
+    setTabStopDistance(charWidth() * qMax(1, st.tabStop));   // also when only the tab stop changed
     // Side-by-side rows are wrapped by the view itself, to the column width.
     setLineWrapMode(st.wrapDiff && !m_sideBySide ? WidgetWidth : NoWrap);
     QPalette pal = palette();
@@ -634,7 +637,7 @@ QColor DiffView::wordBg(bool old) {
 
 int DiffView::gutterWidth() const {
     if (m_gutterDigits == 0) return 0;
-    const int digit = QFontMetrics(Settings::instance().textFont).horizontalAdvance(QLatin1Char('9'));
+    const int digit = QFontMetrics(font()).horizontalAdvance(QLatin1Char('9'));
     const int column = m_gutterDigits * digit + 10;
     return (m_singleNumberColumn || m_splitWidth > 0 ? column : 2 * column) + 6;
 }
@@ -657,6 +660,16 @@ void DiffView::resizeEvent(QResizeEvent *e) {
     m_gutter->setGeometry(cr.left(), cr.top(), gutterWidth(), cr.height());
 }
 
+void DiffView::changeEvent(QEvent *e) {
+    QPlainTextEdit::changeEvent(e);
+    if (e->type() != QEvent::FontChange) return;
+    // The text's font changed (applyFonts(), zooming, a screen with another DPI): what is measured
+    // in it follows.
+    setTabStopDistance(charWidth() * qMax(1, Settings::instance().tabStop));
+    updateGutter();
+    if (m_splitWidth > 0) m_resplitTimer->start();
+}
+
 void DiffView::paintGutter(QPaintEvent *e) {
     const Settings &st = Settings::instance();
     QPainter p(m_gutter);
@@ -668,10 +681,12 @@ void DiffView::paintGutter(QPaintEvent *e) {
     p.drawLine(QPointF(w - 0.5, e->rect().top()), QPointF(w - 0.5, e->rect().bottom() + 1));
     const QColor cardBg = Settings::mix(st.bgColor, st.fgColor, Settings::darkTheme() ? 0.06 : 0.035);
     const QColor number = Settings::mix(st.fgColor, st.bgColor, 0.55);
-    const QFont font = st.textFont;
-    p.setFont(font);
-    const int digit = QFontMetrics(font).horizontalAdvance(QLatin1Char('9'));
+    // The numbers in the diff text's font (see charWidth()).
+    const QFontMetrics fm(font());
+    p.setFont(font());
+    const int digit = fm.horizontalAdvance(QLatin1Char('9'));
     const int column = m_gutterDigits * digit + 10;
+    const int lineH = fm.height();
     const QPointF offset = contentOffset();
     auto headerBar = [&](const QRectF &r) {
         p.fillRect(r, st.fileSepBgColor);
@@ -703,7 +718,7 @@ void DiffView::paintGutter(QPaintEvent *e) {
             if (split->left == QLatin1Char('-')) p.fillRect(QRectF(0, r.top(), w - 1, r.height()), wordBg(true));
             if (m_meta[n].oldLine > 0) {
                 p.setPen(number);
-                p.drawText(QRectF(0, r.top(), column - 4, QFontMetrics(font).height()), Qt::AlignRight | Qt::AlignVCenter,
+                p.drawText(QRectF(0, r.top(), column - 4, lineH), Qt::AlignRight | Qt::AlignVCenter,
                            QString::number(m_meta[n].oldLine));
             }
             continue;
@@ -711,8 +726,6 @@ void DiffView::paintGutter(QPaintEvent *e) {
         if (n >= m_meta.size() || m_meta[n].kind.isNull()) continue;
         const DiffLineInfo &m = m_meta[n];
         p.setPen(number);
-        const QFontMetrics fm(font);
-        const int lineH = fm.height();
         const QRectF first(0, r.top(), column - 4, lineH);
         if (m_singleNumberColumn) {
             p.drawText(first, Qt::AlignRight | Qt::AlignVCenter, QString::number(m.newLine));
@@ -759,8 +772,7 @@ void DiffView::paintEvent(QPaintEvent *e) {
             if (style == SplitStyle) {
                 const SplitRow row = m_splitRows.value(n);
                 const double mid = splitRightX();
-                const double cw = QFontMetricsF(st.textFont).horizontalAdvance(QLatin1Char(' '));
-                const double leftEnd = mid - (kSplitMiddle - 1) * cw;
+                const double leftEnd = mid - (kSplitMiddle - 1) * charWidth();
                 const QBrush filler(Settings::mix(st.bgColor, st.fgColor, 0.12), Qt::BDiagPattern);
                 auto side = [&](QChar kind, double x1, double x2, bool old) {
                     const QRectF rr(x1, r.top(), x2 - x1, r.height());
@@ -798,9 +810,9 @@ void DiffView::paintEvent(QPaintEvent *e) {
         // Side by side: the divider and the new side's line numbers between the columns.
         QPainter p(viewport());
         const QPointF offset = contentOffset();
-        const double cw = QFontMetricsF(st.textFont).horizontalAdvance(QLatin1Char(' '));
+        const double cw = charWidth();
         const double mid = splitRightX(), leftEnd = mid - (kSplitMiddle - 1) * cw;
-        p.setFont(st.textFont);
+        p.setFont(font());
         const QColor number = Settings::mix(st.fgColor, st.bgColor, 0.55);
         const QColor divider = Settings::mix(st.bgColor, st.fgColor, 0.15);
         for (QTextBlock b = firstVisibleBlock(); b.isValid(); b = b.next()) {
@@ -846,7 +858,7 @@ void DiffView::paintEvent(QPaintEvent *e) {
     const QPointF offset = contentOffset();
     const QRectF r1 = blockBoundingGeometry(subject).translated(offset), r2 = blockBoundingGeometry(author).translated(offset);
     const double top = r1.top(), bottom = r2.bottom();
-    const double d = qMin(bottom - top, HeaderObjects::indent(st.uiFont) - 18.0);
+    const double d = qMin(bottom - top, HeaderObjects::indent(st.uiFont, viewport()) - 18.0);
     const QRectF circle(document()->documentMargin() + 8, (top + bottom - d) / 2, d, d);
     if (circle.bottom() < 0) return;
     QPainter p(viewport());
@@ -885,7 +897,7 @@ QRectF DiffView::stickyHeader(FileHeader *out) const {
 
 DiffView::HeaderLayout DiffView::headerLayout(const QRectF &r, const FileHeader &h) const {
     const QFont font = Settings::instance().uiFont;
-    const QFontMetricsF fm(font);
+    const QFontMetricsF fm(font, viewport());   // measured where it is painted (see charWidth())
     HeaderLayout l;
     double x = r.left() + 8 + document()->documentMargin();
     const double cy = r.center().y();
@@ -902,7 +914,7 @@ DiffView::HeaderLayout DiffView::headerLayout(const QRectF &r, const FileHeader 
     if (avail <= 10) return l;
     QFont bold = font;
     bold.setBold(true);
-    const QFontMetricsF bm(bold);
+    const QFontMetricsF bm(bold, viewport());
     const int slash = int(h.title.lastIndexOf(QLatin1Char('/')));
     QString dir = h.title.contains(QStringLiteral(" → ")) || slash < 0 ? QString() : h.title.left(slash + 1);
     QString name = dir.isEmpty() ? h.title : h.title.mid(slash + 1);
@@ -924,7 +936,7 @@ double DiffView::headerRightParts(QPainter *p, const QRectF &r, const FileHeader
     const Settings &st = Settings::instance();
     const QColor bg = st.fileSepBgColor;
     const QColor dim = Settings::mix(st.fgColor, bg, 0.45);
-    const QFontMetricsF fm(st.uiFont);
+    const QFontMetricsF fm(st.uiFont, viewport());
     double right = r.right() - 10;
     for (const Button &b : headerButtons(r, h)) {
         if (p) paintButton(p, b, bg);
@@ -1043,15 +1055,17 @@ void DiffView::setSideBySide(bool on) {
     applyFonts();
 }
 
+double DiffView::charWidth() const { return QFontMetricsF(font()).horizontalAdvance(QLatin1Char(' ')); }
+
 int DiffView::splitColumns() const {
-    const double cw = QFontMetricsF(Settings::instance().textFont).horizontalAdvance(QLatin1Char(' '));
+    const double cw = charWidth();
     const double avail = viewport()->width() - 2 * document()->documentMargin() - 4;
     const int total = int(avail / qMax(1.0, cw)) - 1;
     return qMax(16, (total - kSplitMiddle) / 2);
 }
 
 double DiffView::splitRightX() const {
-    const double cw = QFontMetricsF(Settings::instance().textFont).horizontalAdvance(QLatin1Char(' '));
+    const double cw = charWidth();
     return contentOffset().x() + document()->documentMargin() + (m_splitWidth + kSplitMiddle) * cw - cw / 2;
 }
 
@@ -1677,7 +1691,7 @@ DiffLineInfo DiffView::lineInfoAt(const QPoint &pos) const {
     auto split = m_splitRows.constFind(b);
     if (split == m_splitRows.cend()) return info;
     // Side by side: the line on the side clicked.
-    const bool right = pos.x() >= splitRightX() - QFontMetricsF(Settings::instance().textFont).horizontalAdvance(QLatin1Char(' ')) * kSplitMiddle / 2;
+    const bool right = pos.x() >= splitRightX() - charWidth() * kSplitMiddle / 2;
     info.kind = right ? split->right : split->left;
     if (info.kind.isNull()) return {};
     if (right && info.kind != QLatin1Char(' ')) info.oldLine = 0;
@@ -1854,8 +1868,9 @@ QFont buttonFont() {
 
 // Buttons laid out from the right edge `right` leftwards, the primary action (stage / unstage) last
 // in the list and rightmost; returned right to left.
-QList<QPair<int, QRectF>> layoutButtons(int actions, bool hunk, double right, double cy, double maxH) {
-    const QFontMetricsF fm(buttonFont());
+QList<QPair<int, QRectF>> layoutButtons(const QPaintDevice *device, int actions, bool hunk, double right, double cy,
+                                        double maxH) {
+    const QFontMetricsF fm(buttonFont(), device);
     const double h = qMin(maxH, fm.height() + 6);
     QList<QPair<int, QRectF>> out;
     for (int a : {int(DiffView::StageAction), int(DiffView::UnstageAction), int(DiffView::DiscardAction),
@@ -1874,7 +1889,8 @@ QList<QPair<int, QRectF>> layoutButtons(int actions, bool hunk, double right, do
 QList<DiffView::Button> DiffView::headerButtons(const QRectF &r, const FileHeader &h) const {
     QList<Button> out;
     if (!h.actions) return out;
-    for (const auto &[a, rect] : layoutButtons(h.actions, false, r.right() - 10, r.center().y(), r.height() - 8))
+    const double right = r.right() - 10;
+    for (const auto &[a, rect] : layoutButtons(viewport(), h.actions, false, right, r.center().y(), r.height() - 8))
         out.append({rect, h.path, -1, a});
     return out;
 }
@@ -1883,7 +1899,7 @@ QList<DiffView::Button> DiffView::hunkButtons(const QRectF &r, const QString &pa
     QList<Button> out;
     if (!actions || hunk < 0) return out;
     const double right = viewport()->width() - 10;
-    for (const auto &[a, rect] : layoutButtons(actions, true, right, r.center().y(), r.height() - 2))
+    for (const auto &[a, rect] : layoutButtons(viewport(), actions, true, right, r.center().y(), r.height() - 2))
         out.append({rect, path, hunk, a});
     return out;
 }

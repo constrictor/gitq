@@ -139,6 +139,7 @@ protected:
     void contextMenuEvent(QContextMenuEvent *e) override;
     void paintEvent(QPaintEvent *e) override;
     void resizeEvent(QResizeEvent *e) override;
+    void changeEvent(QEvent *e) override;
     bool viewportEvent(QEvent *e) override;
 
 private:
@@ -220,6 +221,10 @@ private:
         int line = 0;
     };
     void addSplitRows(const QString &path, const SideLine &left, const SideLine &right);
+    // Width of a character of the diff text as the document lays it out. Measured in the view's
+    // font, not the font setting: the view's font has the DPI of the screen the view is on (the
+    // setting's can differ, e.g. with fractional display scaling) and follows zooming.
+    double charWidth() const;
     int splitColumns() const;   // characters per side for the current width
     // Re-renders the diff below the header (the column width changed).
     void rerenderBody();
