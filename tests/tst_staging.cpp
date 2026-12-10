@@ -15,9 +15,11 @@ QByteArray numbered(int n, const QMap<int, QByteArray> &changes = {}) {
 }
 
 // The hunk `index` of `path` as the diff pane shows it (local changes or staged changes row).
-HunkRef hunkOf(const Repository &repo, bool staged, const QString &path, int index, int context = 3) {
+HunkRef hunkOf(const Repository &repo, bool staged, const QString &path, int index, int context = 3,
+               bool ignoreSpace = false) {
     DiffOptions o;
     o.context = context;
+    o.ignoreSpaceChange = ignoreSpace;
     o.includeUntracked = true;
     DiffResult d = DiffEngine::diffCommit(repo, staged ? Oid::indexId() : Oid::workdirId(), o);
     for (const FileDiff &f : d.files) {
@@ -27,6 +29,7 @@ HunkRef hunkOf(const Repository &repo, bool staged, const QString &path, int ind
         HunkRef h;
         h.path = path;
         h.context = context;
+        h.ignoreSpaceChange = ignoreSpace;
         h.header = f.lines[hunks[index].start];
         h.body = f.lines.mid(hunks[index].start + 1, hunks[index].end - hunks[index].start - 1);
         return h;
@@ -196,6 +199,44 @@ private slots:
         OpResult res = Ops::applyHunk(repo, hunkOf(repo, false, "e.txt", 0), Ops::StageHunk);
         QVERIFY2(res.ok, qPrintable(res.message));
         QCOMPARE(r.git({"show", ":e.txt"}).toUtf8(), QByteArray("x\nY"));
+    }
+
+    void hunksIgnoringWhitespace() {
+        test::TestRepo r;
+        r.commit("a", {{"f.txt", numbered(10, {{4, "  4"}})}});
+        // In one hunk: line 4 only more indented, line 5 changed.
+        r.write("f.txt", numbered(10, {{4, "    4"}, {5, "five"}}));
+        Repository repo = r.open();
+        HunkRef shown = hunkOf(repo, false, "f.txt", 0, 3, true);
+        QVERIFY(shown.body.contains("     4"));   // a context line, as in the new version
+        QVERIFY(shown.body.contains("+five"));
+
+        // Staged: the change shown, the old indentation kept; the indentation is still unstaged.
+        OpResult res = Ops::applyHunk(repo, shown, Ops::StageHunk);
+        QVERIFY2(res.ok, qPrintable(res.message));
+        QCOMPARE(r.git({"show", ":f.txt"}).toUtf8(), numbered(10, {{4, "  4"}, {5, "five"}}));
+        QCOMPARE(r.git({"diff", "--ignore-space-change", "--stat"}), QString());
+        QVERIFY(!r.git({"diff", "--stat"}).isEmpty());
+
+        res = Ops::applyHunk(repo, hunkOf(repo, true, "f.txt", 0, 3, true), Ops::UnstageHunk);
+        QVERIFY2(res.ok, qPrintable(res.message));
+        QCOMPARE(r.git({"diff", "--cached", "--stat"}), QString());
+
+        // Discarded: the change shown goes, the indentation stays.
+        QList<DiscardBackup> backups;
+        res = Ops::applyHunk(repo, hunkOf(repo, false, "f.txt", 0, 3, true), Ops::DiscardHunk, &backups);
+        QVERIFY2(res.ok, qPrintable(res.message));
+        QCOMPARE(readFile(r, "f.txt"), numbered(10, {{4, "    4"}}));
+        QCOMPARE(backups.size(), 1);
+
+        // A hunk of a file changed since it was shown is refused, as without -b.
+        r.write("f.txt", numbered(10, {{4, "    4"}, {5, "five"}}));
+        shown = hunkOf(repo, false, "f.txt", 0, 3, true);
+        r.write("f.txt", numbered(10, {{4, "    4"}, {5, "FIVE"}}));
+        res = Ops::applyHunk(repo, shown, Ops::StageHunk);
+        QVERIFY(!res.ok);
+        QVERIFY(res.message.contains("changed"));
+        QCOMPARE(r.git({"diff", "--cached", "--stat"}), QString());
     }
 
     void staleHunkIsRefused() {

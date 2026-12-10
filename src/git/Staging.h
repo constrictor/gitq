@@ -32,6 +32,7 @@ struct HunkRef {
     QString header;
     QStringList body;
     int context = 3;           // lines of context the diff was made with
+    bool ignoreSpaceChange = false;   // the diff ignored changes in the amount of white space (-b)
 };
 
 // The parts of a patch for one file: everything before the first hunk, and each hunk.
@@ -68,7 +69,8 @@ OpResult restoreDiscarded(const Repository &repo, const DiscardBackup &backup);
 bool backupIsCurrent(const Repository &repo, const DiscardBackup &backup);
 
 // Hunk level. The hunk is looked up again in a fresh diff of the file (index vs work tree, or HEAD
-// vs index for UnstageHunk); if it is no longer there the file changed and nothing is done.
+// vs index for UnstageHunk); if it is no longer there the file changed and nothing is done. With
+// `ignoreSpaceChange`, the changes shown are applied: changes in white space only are left as they are.
 OpResult applyHunk(const Repository &repo, const HunkRef &hunk, HunkAction action,
                    QList<DiscardBackup> *backups = nullptr);
 SplitPatch splitPatch(const QByteArray &patch);

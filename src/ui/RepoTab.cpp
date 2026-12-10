@@ -1063,8 +1063,8 @@ void RepoTab::onDiffReady() {
         showDiffHeader();
         m_diff->setMode(m_modeOld->isChecked() ? DiffView::ShowOld : m_modeNew->isChecked() ? DiffView::ShowNew : DiffView::ShowDiff);
         m_diff->setWordMode(DiffView::WordMode(m_wordDiff->currentIndex()));
-        // Hunk buttons only on the diff git can apply: whitespace changes not ignored, changes shown.
-        m_diff->setActions(localActionSet(), !m_ignoreSpace->isChecked() && m_modeDiff->isChecked());
+        // Hunk buttons only on the changes, not on the old or new version.
+        m_diff->setActions(localActionSet(), m_modeDiff->isChecked());
         bool switched = false;
         m_diff->appendDiff(onlySelectedDiff(job.diff, &switched));
         m_diff->setFindSpec(m_findSpec);
@@ -2024,6 +2024,7 @@ void RepoTab::hunkAction(const QString &path, int hunk, int action) {
         HunkRef ref;
         ref.path = path;
         ref.context = diffOptions().context;
+        ref.ignoreSpaceChange = diffOptions().ignoreSpaceChange;
         ref.header = f.lines[hunks[hunk].start];
         ref.body = f.lines.mid(hunks[hunk].start + 1, hunks[hunk].end - hunks[hunk].start - 1);
         const Ops::HunkAction op = action == DiffView::StageAction     ? Ops::StageHunk

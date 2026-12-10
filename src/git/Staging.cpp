@@ -259,6 +259,7 @@ OpResult applyHunk(const Repository &repo, const HunkRef &hunk, HunkAction actio
                         QStringLiteral("--diff-algorithm=myers"), QStringLiteral("--no-indent-heuristic"),
                         QStringLiteral("--src-prefix=a/"), QStringLiteral("--dst-prefix=b/"),
                         QStringLiteral("--inter-hunk-context=0"), QStringLiteral("-U%1").arg(context)};
+    if (hunk.ignoreSpaceChange) args << QStringLiteral("--ignore-space-change");
     if (action == UnstageHunk) args << QStringLiteral("--cached");
     args << QStringLiteral("--") << GitCli::literal(hunk.path);
     GitRun d = git(repo, args);
@@ -290,6 +291,9 @@ OpResult applyHunk(const Repository &repo, const HunkRef &hunk, HunkAction actio
     if (action != DiscardHunk) apply << QStringLiteral("--cached");
     if (action != StageHunk) apply << QStringLiteral("-R");
     if (context == 0) apply << QStringLiteral("--unidiff-zero");
+    // The context lines of a -b diff are the new version's, which may differ from the old one in
+    // white space.
+    if (hunk.ignoreSpaceChange) apply << QStringLiteral("--ignore-whitespace");
     apply << QStringLiteral("-");
     GitRun r = git(repo, apply, patch.header + *found);
     return r.ok() ? OpResult{} : failed(r);

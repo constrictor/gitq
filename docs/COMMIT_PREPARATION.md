@@ -42,12 +42,13 @@ say), the other row is shown.
 
 Hunk buttons are offered only where git can apply the hunk as shown. They are hidden when:
 
-- whitespace changes are ignored (the hunk on screen isn't the real one);
 - the old or new version of the files is shown instead of the diff;
 - the file is binary, a submodule, renamed or copied, unmerged, untracked, or a file inside a
   submodule. Use the file buttons for these.
 
-Any number of context lines works, including 0.
+Any number of context lines works, including 0. With white space changes ignored, a hunk button
+acts on the changes shown: lines of the hunk whose indentation or spacing alone changed are left
+as they are (unstaged, still staged, or kept in the work tree).
 
 ### Discarding and deleting
 
@@ -131,7 +132,9 @@ on screen. That text was decoded as UTF-8, so CRLF line endings or other encodin
 corrupt the patch. The diff is made with the options libgit2 used for the display: Myers algorithm,
 no indent heuristic, no renames, `a/` `b/` prefixes, no inter-hunk context, the same number of
 context lines, and `diff.suppressBlankEmpty=false`. `--unidiff-zero` is added for 0 lines of
-context.
+context. With white space changes ignored, the diff is made with `--ignore-space-change` too, and
+`git apply` gets `--ignore-whitespace`: the context lines of such a diff are the new version's,
+which may differ from the old one in white space.
 
 **Stale-diff guard.** The hunk to apply is looked up in that fresh diff by its `@@ -a,b +c,d @@`
 range *and* its lines. If the file changed since it was shown, the hunk isn't found. Nothing is
@@ -163,7 +166,8 @@ applied, the user is told, and the diff refreshes.
   - an unborn branch;
   - literal pathspecs;
   - discard and delete with restore;
-  - hunks with 0 context lines, CRLF line endings and no final newline;
+  - hunks with 0 context lines, CRLF line endings and no final newline, and with white space
+    changes ignored;
   - the stale-hunk guard;
   - commit, amend and sign-off;
   - a rejecting `commit-msg` hook;
