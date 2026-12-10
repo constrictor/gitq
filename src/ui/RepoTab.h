@@ -168,8 +168,9 @@ private:
     // The same nodes; in another layout, the same files (under the outermost folders that hold
     // only selected files).
     void restoreFileSelection(const FileSelection &s);
-    // Selects the row of `path` ("Comments" if empty), the file the diff shows, unless the
-    // selection already holds it. Not with "Selected files only": there the list picks the files.
+    // Selects the row of `path` ("Comments" if empty; no row without it), the file the diff shows,
+    // unless the selection already holds it. Not with "Selected files only": there the list picks
+    // the files.
     void selectFileRow(const QString &path);
     // The diff was scrolled: the file on top is `path`.
     void followDiffTop(const QString &path);

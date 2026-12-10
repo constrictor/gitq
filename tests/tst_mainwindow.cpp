@@ -623,15 +623,12 @@ private slots:
         child<QToolButton>(&w, "treeMode")->click();
         QCOMPARE(f.selected(), QModelIndexList{f.folder("src")});
 
-        // "Comments" too.
-        f.click(f.model->commentsIndex());
-        refresh();
-        QCOMPARE(f.selected(), QModelIndexList{f.model->commentsIndex()});
-        QCOMPARE(f.view->currentIndex(), f.model->commentsIndex());
+        // No commit message: no "Comments" row.
+        QVERIFY(!f.model->commentsIndex().isValid());
 
         // Full tree: the file shown stays selected.
         child<QToolButton>(&w, "fullTreeMode")->click();
-        QTRY_VERIFY(!f.model->commentsIndex().isValid());   // all files: no "Comments"
+        QTRY_VERIFY(f.folder("docs").isValid() && !f.view->isExpanded(f.folder("docs")));   // all files, collapsed
         f.clickArrow(f.folder("docs"));
         QVERIFY(f.view->isExpanded(f.folder("docs")));
         f.click(f.file("docs/guide.txt"));
@@ -862,6 +859,38 @@ private slots:
         QTest::qWait(50);
         QCOMPARE(f.selected(), QModelIndexList{f.model->commentsIndex()});
         QCOMPARE(f.view->currentIndex(), f.model->commentsIndex());
+
+        // The local changes: no commit message, no "Comments"; nothing is selected at the top.
+        list->setCurrentIndex(model(&w)->index(0, 0));
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("-changed 3")));
+        QTest::qWait(50);
+        QVERIFY(!f.model->commentsIndex().isValid());
+        QVERIFY(f.selected().isEmpty());
+        QVERIFY(!f.view->currentIndex().isValid());
+        // F from the top: the first file.
+        diff->setFocus();
+        QTest::keyClick(diff, Qt::Key_F);
+        QCOMPARE(diff->fileAtTop(), QStringLiteral("README"));
+        QCOMPARE(f.selected(), QModelIndexList{f.file("README")});
+        // Back to the top: no file selected.
+        diff->scrollToTop();
+        QVERIFY(f.selected().isEmpty());
+
+        // A range of commits: no "Comments" either.
+        list->setCurrentIndex(model(&w)->index(model(&w)->rowOf(Oid::fromHex(r.rev("HEAD"))), 0));
+        QTRY_VERIFY(f.model->commentsIndex().isValid());
+        list->selectionModel()->select(model(&w)->index(model(&w)->rowOf(Oid::fromHex(init)), 0),
+                                       QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("Combined diff of 2 commits")));
+        QTRY_VERIFY(!f.model->commentsIndex().isValid() && f.file("README").isValid());
+        QTest::qWait(50);
+        QVERIFY(f.selected().isEmpty());
+
+        // A commit again: "Comments", selected.
+        list->setCurrentIndex(model(&w)->index(model(&w)->rowOf(Oid::fromHex(init)), 0));
+        QTRY_VERIFY(f.model->commentsIndex().isValid());
+        QTest::qWait(50);
+        QCOMPARE(f.selected(), QModelIndexList{f.model->commentsIndex()});
     }
 
     void fileListSelectionGoneOrScrolled() {
@@ -908,7 +937,7 @@ private slots:
         QTRY_VERIFY(!diffFiles(&w).contains(QStringLiteral("d4/f3.txt")));
         QTest::qWait(50);
         const QString top = diff->fileAtTop();
-        QCOMPARE(f.selected(), QModelIndexList{top.isEmpty() ? f.model->commentsIndex() : f.model->indexOfPath(top)});
+        QCOMPARE(f.selected(), top.isEmpty() ? QModelIndexList{} : QModelIndexList{f.model->indexOfPath(top)});   // no "Comments" here
         QCOMPARE(f.view->currentIndex(), f.selected().value(0));
         Settings::instance().fileListMode = 0;
     }

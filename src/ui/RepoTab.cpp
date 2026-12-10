@@ -651,9 +651,10 @@ void RepoTab::buildShortcuts() {
             return;
         }
         const QString cur = m_diff->fileAtTop();
-        QModelIndex target = visibleFileIndex(cur.isEmpty() ? m_fileModel->commentsIndex() : m_fileModel->indexOfPath(cur));
-        if (!target.isValid()) return;
-        target = step(target);
+        QModelIndex target = cur.isEmpty() ? m_fileModel->commentsIndex() : m_fileModel->indexOfPath(cur);
+        // At the top of a diff without "Comments", the next file is the first one.
+        if (!target.isValid() && !(cur.isEmpty() && dir > 0)) return;
+        target = step(visibleFileIndex(target));
         while (target.isValid() && target.data(FileListModel::IsFolderRole).toBool()) target = step(target);   // folder nodes
         if (!target.isValid()) return;
         const QString path = target.data(FileListModel::PathRole).toString();
@@ -1267,7 +1268,8 @@ void RepoTab::fillFileList() {
     // changes...).
     const FileSelection sel = saveFileSelection();
     m_fileModel->setMode(fileListMode());
-    m_fileModel->setEntries(entries, true);
+    // "Comments" leads to a commit's message: not on the local changes rows or a range of commits.
+    m_fileModel->setEntries(entries, !m_rangeDiff && !m_selected.isPseudo());
     m_filledFullTree = false;
     restoreFileExpansion();
     restoreFileSelection(sel);
@@ -1460,8 +1462,14 @@ QStringList RepoTab::inDiffOrder(const QStringList &paths) const {
 void RepoTab::selectFileRow(const QString &path) {
     if (!changesMode() || onlySelectedActive()) return;
     const QModelIndex file = path.isEmpty() ? m_fileModel->commentsIndex() : m_fileModel->indexOfPath(path);
-    if (!file.isValid()) return;
     QItemSelectionModel *sm = m_files->selectionModel();
+    if (!file.isValid()) {
+        if (path.isEmpty()) {   // the top of a diff without "Comments": no file
+            QScopedValueRollback quiet(m_fillingFiles, true);
+            sm->clear();
+        }
+        return;
+    }
     // Already held by the selection: the file itself (even hidden in a collapsed folder) or a
     // folder / submodule holding it, e.g. the folder just clicked.
     for (QModelIndex a = file; a.isValid(); a = a.parent())
