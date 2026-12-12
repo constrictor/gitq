@@ -12,6 +12,7 @@
 #include "ui/FileListDelegate.h"
 #include "ui/MainWindow.h"
 #include "ui/PrefsDialog.h"
+#include "ui/RangeDiffWindow.h"
 #include "ui/ReflogWindow.h"
 #include "ui/RepoTab.h"
 #include "ui/ViewDialog.h"
@@ -1494,6 +1495,129 @@ private slots:
         QTRY_COMPARE(table->topLevelItemCount(), 4);
         QCOMPARE(table->topLevelItem(0)->text(0), QStringLiteral("master@{0}"));
         QCOMPARE(child<QComboBox>(win, "reflogRef")->count(), 3);   // HEAD, master, saved
+        w.close();
+    }
+
+    void compareVersions() {
+        // topic (A, B, C) rebased onto master, B changed on the way and C dropped.
+        test::TestRepo r;
+        r.commit("Base", {{"f", "1\n"}, {"README", "readme\n"}});
+        r.git({"checkout", "-q", "-b", "topic"});
+        r.commit("A: add a", {{"a", "a\n"}});
+        r.commit("B: add b", {{"b", textLines("line", 20)}});
+        r.commit("C: debug", {{"debug", "debug\n"}});
+        r.git({"checkout", "-q", "master"});
+        r.commit("Master moves on", {{"README", "readme 2\n"}});
+        r.git({"checkout", "-q", "topic"});
+        r.m_tick++;
+        r.git({"rebase", "-q", "master"});
+        r.m_tick++;
+        r.git({"reset", "-q", "--hard", "HEAD~1"});
+        r.write("b", textLines("line", 20).replace("line 3\n", "LINE 3\n"));
+        r.m_tick++;
+        r.git({"commit", "-q", "-a", "--amend", "--no-edit"});
+        const QString oldTip = r.rev("topic@{3}");   // before the rebase
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+
+        // The branch label's menu compares with the previous version.
+        RefInfo topic;
+        topic.kind = RefInfo::LocalBranch;
+        topic.fullName = QStringLiteral("refs/heads/topic");
+        topic.name = QStringLiteral("topic");
+        topic.commit = Oid::fromHex(r.rev("topic"));
+        auto pick = [this](const QString &text) {
+            QTimer::singleShot(100, this, [text] {
+                auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+                if (!menu) return;
+                for (QAction *a : menu->actions())
+                    if (a->text() == text) menu->setActiveAction(a);
+                QTest::keyClick(menu, Qt::Key_Return);
+            });
+        };
+        pick(QStringLiteral("Compare with previous version"));
+        emit child<CommitListView>(&w, "commitList")->refContextMenu(0, topic, w.mapToGlobal(QPoint(200, 200)));
+        auto *win = w.findChild<RangeDiffWindow *>(QStringLiteral("rangeDiffWindow"));
+        QVERIFY(win);
+        QVERIFY(win->isVisible());
+        QCOMPARE(win->ref(), QStringLiteral("refs/heads/topic"));
+        auto *pairs = child<QTreeWidget>(win, "rangeDiffPairs");
+        // The previous position is the rebase's last step, which has B as it was: B is the change.
+        QTRY_VERIFY(!win->isComputing() && pairs->topLevelItemCount() > 0);
+        auto *old = child<QComboBox>(win, "rangeDiffOld");
+        QVERIFY2(old->currentText().startsWith(QStringLiteral("topic@{1}  ")), qPrintable(old->currentText()));
+        QCOMPARE(pairs->topLevelItemCount(), 2);
+        QCOMPARE(pairs->topLevelItem(0)->text(1), QStringLiteral("="));
+        QCOMPARE(pairs->topLevelItem(1)->text(1), QStringLiteral("!"));
+        QCOMPARE(pairs->topLevelItem(1)->text(3), QStringLiteral("B: add b"));
+
+        // The version before the rebase: C was dropped, master's commit is the base.
+        int before = -1;
+        for (int i = 0; i < old->count(); ++i)
+            if (old->itemText(i).contains(oldTip.left(10))) before = i;
+        QVERIFY(before >= 0);
+        old->setCurrentIndex(before);
+        QTRY_VERIFY(!win->isComputing() && pairs->topLevelItemCount() == 3);
+        QCOMPARE(pairs->topLevelItem(0)->text(1), QStringLiteral("="));
+        QCOMPARE(pairs->topLevelItem(0)->text(3), QStringLiteral("A: add a"));
+        QCOMPARE(pairs->topLevelItem(1)->text(1), QStringLiteral("!"));
+        QCOMPARE(pairs->topLevelItem(2)->text(1), QStringLiteral("<"));
+        QCOMPARE(pairs->topLevelItem(2)->text(2), QStringLiteral("-"));
+        QCOMPARE(pairs->topLevelItem(2)->text(3), QStringLiteral("C: debug"));
+        auto *view = child<DiffView>(win, "rangeDiffView");
+        QCOMPARE(view->files(), QStringList({"range-diff/2", "range-diff/3"}));
+        const QString text = view->toPlainText();
+        QVERIFY2(text.contains(QStringLiteral("Leaving out what master contains.")), qPrintable(text));
+        QVERIFY(text.contains(QStringLiteral("3 commits → 2 commits: 1 unchanged, 1 changed, 1 removed")));
+        QVERIFY(text.contains(QStringLiteral("2: ")) && text.contains(QStringLiteral(" ! 2: ")));
+        QVERIFY(text.contains(QStringLiteral("-+line 3")));
+        QVERIFY(text.contains(QStringLiteral("++LINE 3")));
+        QVERIFY(text.contains(QStringLiteral("-+debug")));
+        shot(win, QStringLiteral("range-diff"));
+
+        // Side by side: the old patch on the left.
+        child<QCheckBox>(win, "rangeDiffSideBySide")->setChecked(true);
+        QVERIFY(view->sideBySide());
+        QCOMPARE(view->files(), QStringList({"range-diff/2", "range-diff/3"}));
+        shot(win, QStringLiteral("range-diff-split"));
+        child<QCheckBox>(win, "rangeDiffSideBySide")->setChecked(false);
+
+        // What is left out can be chosen.
+        auto *base = child<QComboBox>(win, "rangeDiffBase");
+        QCOMPARE(base->currentText(), QStringLiteral("Automatic"));
+        QVERIFY(base->findText(QStringLiteral("master")) > 0);
+
+        // The dropped commit goes to the commit list, labelled.
+        pairs->setCurrentItem(pairs->topLevelItem(2));
+        const QString cId = r.rev(oldTip);
+        emit pairs->itemActivated(pairs->topLevelItem(2), 0);
+        QTRY_COMPARE(selectedId(&w), cId);
+        const QList<RefInfo> labels = model(&w)->refsFor(Oid::fromHex(cId));
+        QCOMPARE(labels.size(), 1);
+        QCOMPARE(labels[0].name, QStringLiteral("topic@{3}"));
+
+        // The reflog window compares the entry chosen.
+        w.currentTab()->showReflog(QStringLiteral("refs/heads/topic"));
+        auto *rw = w.findChild<ReflogWindow *>(QStringLiteral("reflogWindow"));
+        auto *table = child<QTreeWidget>(rw, "reflogTable");
+        QTRY_VERIFY(table->topLevelItemCount() >= 4);
+        QVERIFY(!child<QPushButton>(rw, "reflogCompare")->isEnabled());   // topic@{0} is the version now
+        table->setCurrentItem(table->topLevelItem(1));
+        QCOMPARE(table->currentItem()->text(0), QStringLiteral("topic@{1}"));
+        QVERIFY(child<QPushButton>(rw, "reflogCompare")->isEnabled());
+        QTest::mouseClick(child<QPushButton>(rw, "reflogCompare"), Qt::LeftButton);
+        QTRY_VERIFY(!win->isComputing() && pairs->topLevelItemCount() == 2);
+        QVERIFY(old->currentText().startsWith(QStringLiteral("topic@{1}  ")));
+
+        // The branch moves: the window compares again, the old version now one more entry back.
+        r.m_tick++;
+        r.git({"reset", "-q", "--hard", "HEAD~1"});
+        w.currentTab()->rereadRefs();
+        QTRY_VERIFY(!win->isComputing() && pairs->topLevelItemCount() == 2 &&
+                    pairs->topLevelItem(1)->text(1) == QStringLiteral("<"));
+        QVERIFY2(old->currentText().startsWith(QStringLiteral("topic@{2}  ")), qPrintable(old->currentText()));
         w.close();
     }
 

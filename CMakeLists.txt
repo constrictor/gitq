@@ -40,6 +40,7 @@ add_library(gitq_core STATIC
   src/git/Blame.h src/git/Blame.cpp
   src/git/NearbyRefs.h src/git/NearbyRefs.cpp
   src/git/Reflog.h src/git/Reflog.cpp
+  src/git/RangeDiff.h src/git/RangeDiff.cpp
   src/graph/GraphLayout.h src/graph/GraphLayout.cpp
   src/model/CommitModel.h src/model/CommitModel.cpp
   src/model/FileListModel.h src/model/FileListModel.cpp
@@ -80,6 +81,7 @@ add_library(gitq_ui STATIC
   src/ui/Dialogs.h src/ui/Dialogs.cpp
   src/ui/BlameWindow.h src/ui/BlameWindow.cpp
   src/ui/ReflogWindow.h src/ui/ReflogWindow.cpp
+  src/ui/RangeDiffWindow.h src/ui/RangeDiffWindow.cpp
   src/ui/CommitPane.h src/ui/CommitPane.cpp
   src/ui/BusyOverlay.h src/ui/BusyOverlay.cpp
   src/ui/Theme.h src/ui/Theme.cpp

@@ -38,6 +38,8 @@ signals:
     void createBranchRequested(const gitq::Oid &id);
     void resetRequested(const gitq::Oid &id);
     void checkoutRequested(const gitq::Oid &id);
+    // Compare versions: the entry's commit, as an earlier version of `ref`, with where it is now.
+    void compareRequested(const QString &ref, const gitq::Oid &oldTip, const QString &label);
 
 private:
     struct Job {
@@ -56,6 +58,7 @@ private:
     void entryMenu(const QPoint &pos);
     void showInList();
     void diffWithCurrent();
+    void compareWithCurrent();
 
     QString m_repoPath;
     RefSet m_refs;
@@ -65,7 +68,7 @@ private:
     QCheckBox *m_onlyLost;
     QLabel *m_summary;
     QTreeWidget *m_table;
-    QPushButton *m_showBtn, *m_diffBtn, *m_branchBtn;
+    QPushButton *m_showBtn, *m_diffBtn, *m_compareBtn, *m_branchBtn;
     QFutureWatcher<Job> m_watcher;
     quint64 m_seq = 0;
     bool m_settingCombo = false;

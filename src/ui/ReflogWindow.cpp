@@ -69,12 +69,17 @@ ReflogWindow::ReflogWindow(const QString &repoPath, const RefSet &refs, QWidget 
     m_diffBtn = new QPushButton(tr("Diff with current"));
     m_diffBtn->setObjectName(QStringLiteral("reflogDiff"));
     m_diffBtn->setToolTip(tr("Show the diff from this commit to the one the ref points to now"));
+    m_compareBtn = new QPushButton(tr("Compare versions"));
+    m_compareBtn->setObjectName(QStringLiteral("reflogCompare"));
+    m_compareBtn->setToolTip(tr("Compare the commits up to this one with the ref's current commits, pair by pair "
+                                "(like git range-diff): what a rebase, an amend or a reset changed"));
     m_branchBtn = new QPushButton(tr("Create branch..."));
     m_branchBtn->setObjectName(QStringLiteral("reflogBranch"));
     m_branchBtn->setToolTip(tr("Keep the commit with a new branch"));
     auto *close = new QPushButton(tr("Close"));
     buttons->addWidget(m_showBtn);
     buttons->addWidget(m_diffBtn);
+    buttons->addWidget(m_compareBtn);
     buttons->addWidget(m_branchBtn);
     buttons->addStretch(1);
     buttons->addWidget(close);
@@ -98,6 +103,7 @@ ReflogWindow::ReflogWindow(const QString &repoPath, const RefSet &refs, QWidget 
     connect(m_table, &QWidget::customContextMenuRequested, this, &ReflogWindow::entryMenu);
     connect(m_showBtn, &QPushButton::clicked, this, &ReflogWindow::showInList);
     connect(m_diffBtn, &QPushButton::clicked, this, &ReflogWindow::diffWithCurrent);
+    connect(m_compareBtn, &QPushButton::clicked, this, &ReflogWindow::compareWithCurrent);
     connect(m_branchBtn, &QPushButton::clicked, this, [this] {
         if (const ReflogEntry *e = currentEntry()) emit createBranchRequested(e->newId);
     });
@@ -239,6 +245,14 @@ void ReflogWindow::updateButtons() {
     m_branchBtn->setEnabled(ok);
     const Oid tip = currentTip();
     m_diffBtn->setEnabled(ok && !tip.isNull() && tip != e->newId);
+    m_compareBtn->setEnabled(m_diffBtn->isEnabled());
+}
+
+void ReflogWindow::compareWithCurrent() {
+    const ReflogEntry *e = currentEntry();
+    const Oid tip = currentTip();
+    if (!e || !e->exists || tip.isNull() || tip == e->newId) return;
+    emit compareRequested(m_ref, e->newId, label(*e));
 }
 
 void ReflogWindow::showInList() {
@@ -275,6 +289,8 @@ void ReflogWindow::entryMenu(const QPoint &pos) {
     a->setEnabled(ok);
     a = menu.addAction(m_diffBtn->text(), this, &ReflogWindow::diffWithCurrent);
     a->setEnabled(m_diffBtn->isEnabled());
+    a = menu.addAction(m_compareBtn->text(), this, &ReflogWindow::compareWithCurrent);
+    a->setEnabled(m_compareBtn->isEnabled());
     menu.addSeparator();
     a = menu.addAction(tr("Create branch here..."), this, [this, id] { emit createBranchRequested(id); });
     a->setEnabled(ok);

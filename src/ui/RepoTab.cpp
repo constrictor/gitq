@@ -2,6 +2,7 @@
 
 #include "git/Blame.h"
 #include "git/Ops.h"
+#include "git/Reflog.h"
 #include "model/CommitModel.h"
 #include "model/FileListModel.h"
 #include "ui/BlameWindow.h"
@@ -14,6 +15,7 @@
 #include "ui/FileListDelegate.h"
 #include "ui/Glyphs.h"
 #include "ui/GraphDelegate.h"
+#include "ui/RangeDiffWindow.h"
 #include "ui/ReflogWindow.h"
 #include "ui/ViewDialog.h"
 
@@ -767,6 +769,7 @@ void RepoTab::startLoad(bool keepSelection) {
     m_model->clear();
     m_model->setRefs(modelRefs(), Settings::instance().hideRemotes);
     if (m_reflogWindow) m_reflogWindow->refresh(m_refs);
+    if (m_rangeDiffWindow) m_rangeDiffWindow->setRefs(m_refs);
     m_pendingSelect.reset();
     if (keepSelection && m_hasSelection) m_pendingSelect = m_selected;
     m_reloadKeep.reset();
@@ -847,6 +850,7 @@ void RepoTab::rereadRefs() {
     m_model->setRefs(modelRefs(), Settings::instance().hideRemotes);
     m_list->viewport()->update();
     if (m_reflogWindow) m_reflogWindow->refresh(m_refs);
+    if (m_rangeDiffWindow) m_rangeDiffWindow->setRefs(m_refs);
 }
 
 RefSet RepoTab::modelRefs() const {
@@ -1841,6 +1845,18 @@ void RepoTab::refMenu(int, const RefInfo &ref, const QPoint &pos) {
         QAction *a = menu.addAction(tr("Show this branch's reflog"), this, [this, ref] { showReflog(ref.fullName); });
         a->setEnabled(git_reference_has_log(m_repo.raw(), ref.fullName.toUtf8().constData()) == 1);
         git_error_clear();
+        // Compare versions (git range-diff): with the previous position, or with the upstream.
+        bool previous = false;
+        for (const ReflogEntry &e : Reflogs::read(m_repo, ref.fullName, nullptr, 100).entries)
+            previous |= e.exists && e.newId != ref.commit;
+        a = menu.addAction(tr("Compare with previous version"), this, [this, ref] { compareVersions(ref.fullName); });
+        a->setEnabled(previous);
+        if (ref.kind == RefInfo::LocalBranch && !ref.upstream.isEmpty()) {
+            for (const RefInfo &u : std::as_const(m_refs.refs))
+                if (u.kind == RefInfo::RemoteBranch && u.name == ref.upstream && u.commit != ref.commit)
+                    menu.addAction(tr("Compare with %1").arg(u.name), this,
+                                   [this, ref, u] { compareVersions(ref.fullName, u.commit, u.name); });
+        }
     }
     menu.addSeparator();
     menu.addAction(tr("Check out this branch"), this, [this, ref] { checkoutBranch(ref); });
@@ -2681,6 +2697,7 @@ void RepoTab::showReflog(const QString &ref) {
         connect(m_reflogWindow, &ReflogWindow::resetRequested, this, &RepoTab::resetHere);
         connect(m_reflogWindow, &ReflogWindow::checkoutRequested, this,
                 [this](const Oid &id) { reportOp(Ops::checkoutCommit(m_repo, id), tr("Checkout")); });
+        connect(m_reflogWindow, &ReflogWindow::compareRequested, this, &RepoTab::compareVersions);
     }
     m_reflogWindow->showRef(ref);
     m_reflogWindow->show();
@@ -2689,6 +2706,23 @@ void RepoTab::showReflog(const QString &ref) {
 }
 
 ReflogWindow *RepoTab::reflogWindow() const { return m_reflogWindow; }
+
+void RepoTab::compareVersions(const QString &ref, const Oid &oldTip, const QString &oldLabel) {
+    if (!m_rangeDiffWindow) {
+        m_rangeDiffWindow = new RangeDiffWindow(m_repoPath, m_refs, this);
+        connect(m_rangeDiffWindow, &RangeDiffWindow::commitActivated, this, [this](const Oid &id, const QString &label) {
+            showFromReflog(id, label);
+            emit raiseRequested();
+        });
+    }
+    m_rangeDiffWindow->setRefs(m_refs);
+    m_rangeDiffWindow->compare(ref, oldTip, oldLabel);
+    m_rangeDiffWindow->show();
+    m_rangeDiffWindow->raise();
+    m_rangeDiffWindow->activateWindow();
+}
+
+RangeDiffWindow *RepoTab::rangeDiffWindow() const { return m_rangeDiffWindow; }
 
 void RepoTab::showFromReflog(const Oid &id, const QString &label) {
     if (m_model->rowOf(id) >= 0) {

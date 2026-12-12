@@ -47,6 +47,7 @@ class FileListDelegate;
 class CommitListView;
 class CommitModel;
 class GraphDelegate;
+class RangeDiffWindow;
 class ReflogWindow;
 
 class RepoTab : public QWidget {
@@ -83,6 +84,10 @@ public:
     // The reflog window, showing the reflog of `ref` (a full ref name, or HEAD).
     void showReflog(const QString &ref = QStringLiteral("HEAD"));
     ReflogWindow *reflogWindow() const;
+    // Compares an earlier version of `ref` (a full ref name, or HEAD) with where it is now, like git
+    // range-diff: `oldTip` named `oldLabel`, or with a null `oldTip` its previous position.
+    void compareVersions(const QString &ref, const Oid &oldTip = {}, const QString &oldLabel = {});
+    RangeDiffWindow *rangeDiffWindow() const;
     void startGitGui();
     const QList<ViewDef> &views() const { return m_views; }
     int currentView() const { return m_currentView; }
@@ -302,6 +307,7 @@ private:
     };
     QList<ExtraTip> m_extraTips;
     QPointer<ReflogWindow> m_reflogWindow;
+    QPointer<RangeDiffWindow> m_rangeDiffWindow;
     LogOptions m_opts;
     QElapsedTimer m_loadTimer;
 

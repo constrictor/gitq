@@ -125,7 +125,7 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
 - Context menus: diff this ↔ selected / marked, make patch, create tag, copy commit reference,
   write commit to file, create branch, cherry-pick, revert, reset (soft/mixed/hard), mark / return to
   mark / find common descendant / compare with marked; branch label menu (checkout, rename, remove,
-  copy, show the branch's reflog); file menu (highlight this too/only, external diff, blame parent/this commit, copy path);
+  copy, show the branch's reflog, compare with the previous version or the upstream); file menu (highlight this too/only, external diff, blame parent/this commit, copy path);
   diff menu (show origin of this line, blame this line).
 - Preferences (general, colours, fonts), List references (F2), gitk key bindings (Help ▸ Key bindings).
 
@@ -168,10 +168,31 @@ is marked *(lost)*, and *Only lost commits* lists just those.
   amend or a reset changed.
 - *Create branch...* keeps a lost commit. The context menu can also reset the current branch to it,
   check it out or copy its id.
+- *Compare versions* compares the branch as it was at that entry with the branch now (see below).
 
 git keeps a lost commit while the reflog lists it (unreachable entries expire after 30 days by
 default), then deletes it. The window follows the repository: after a branch is created the commit
 is no longer marked lost.
+
+## Comparing versions of a branch
+
+After a rebase, an amend or a force-push, *Compare with previous version* in a branch label's menu
+shows what changed between the old version of the branch and the new one, like `git range-diff`.
+*Compare with origin/topic* compares a local branch with its upstream instead. Any earlier version
+can be chosen at the top: the upstream and the positions in the branch's reflog.
+
+- The list pairs each commit of the old version with its counterpart in the new one, in the new
+  version's order: `=` unchanged, `!` changed, `<` only in the old version (dropped), `>` only in
+  the new one (added). Commits pair up as git pairs them: identical changes first, then by how
+  little they differ; a commit changed too much counts as dropped and added.
+- Below it, each pair that differs shows the diff of the two patches, as git range-diff does: each
+  line has two marks, the first comparing the versions, the second the commit's own change (`-+`
+  a line the old commit added, `++` one the new commit adds). The commit message and author are part
+  of the patch, so a reworded commit shows too. *Side by side* puts the old patches on the left.
+- The history both versions are based on is left out: by default the branches that contain neither
+  version (`master` after a rebase onto it), or a branch chosen under *Leave out*.
+- A double click (or the context menu) shows the old or the new commit in the commit list, labelled
+  like `topic@{1}~2` when the view doesn't contain it.
 
 ## Differences from gitk
 
@@ -190,12 +211,13 @@ is no longer marked lost.
 
 ```
 src/git/     git layer (no widgets): Repository, RevArgs, LogLoader, DiffEngine, Ops, Search,
-             Blame, NearbyRefs, Reflog (libgit2); GitCli (runs git), Staging (stage / unstage / discard
+             Blame, NearbyRefs, Reflog, RangeDiff (libgit2); GitCli (runs git), Staging (stage / unstage / discard
              files and hunks, commit)
 src/graph/   GraphLayout: incremental lane assignment with long-edge elision
 src/model/   CommitModel (list + graph), FileListModel
 src/ui/      MainWindow (tabs, menus, panes), RepoTab (one repository's views and commands), WelcomePage,
-             GraphDelegate, BranchPicker, DiffView, CommitPane, dialogs, BlameWindow, ReflogWindow
+             GraphDelegate, BranchPicker, DiffView, CommitPane, dialogs, BlameWindow, ReflogWindow,
+             RangeDiffWindow
 tests/       Qt Test suites; fixtures are built with the git CLI and compared with git's output.
              bench_load / bench_diff are manual benchmarks.
 ```

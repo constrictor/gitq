@@ -57,6 +57,9 @@ public:
     void showFileContents(const QString &path, const QString &text);
 
     void setMode(Mode m) { m_mode = m; }
+    // Whether the gutter shows line numbers (not for texts whose numbers mean nothing to the reader,
+    // like a diff of two patches). Takes effect with the next appendDiff().
+    void setLineNumbers(bool on) { m_lineNumbers = on; }
     void setWordMode(WordMode m) { m_wordMode = m; }
     // Side by side: old and new versions in two columns (two-way diffs in Diff mode; the line /
     // word diff choice doesn't apply). Takes effect with the next appendDiff().
@@ -168,6 +171,7 @@ private:
     struct FileHeader {
         QString path;
         QString title;      // path, or "old → new" for renames and copies
+        bool plainTitle = false;   // FileDiff::title: shown as it is, not as a folder and a name, no copy button
         QChar status;       // A, M, D, R, C, T; null in Tree mode
         int added = 0, removed = 0;
         bool binary = false;
@@ -296,6 +300,7 @@ private:
     };
     QList<Marker> m_markers;
     int m_gutterDigits = 0;                 // 0: no line numbers to show
+    bool m_lineNumbers = true;              // see setLineNumbers()
     bool m_singleNumberColumn = false;      // file contents (Tree mode): one number per line
     int m_nearbyBlock = -1;                 // block number where nearby refs are inserted
     QString m_searchText;

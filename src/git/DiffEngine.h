@@ -66,6 +66,9 @@ struct FileDiff {
     QStringList lines;                // full text, git format, without trailing newlines
     int submodule = -1;               // index into DiffResult::submodules if this is a submodule
     QString inSubmodule;              // innermost submodule containing this file (empty: none)
+    // Shown in the header bar as it is instead of the path (which then only identifies the entry):
+    // a section that is not a file, such as a pair of commits compared by a range diff.
+    QString title;
 
     QString path() const { return newPath.isEmpty() ? oldPath : newPath; }
     // Numbers of added and removed lines (for combined diffs: lines added / removed against any parent).

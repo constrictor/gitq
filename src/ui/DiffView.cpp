@@ -647,7 +647,7 @@ int DiffView::gutterWidth() const {
 void DiffView::updateGutter() {
     int maxLine = 0;
     for (const DiffLineInfo &m : std::as_const(m_meta)) maxLine = qMax(maxLine, qMax(m.oldLine, m.newLine));
-    m_gutterDigits = maxLine > 0 ? qMax(3, int(QString::number(maxLine).size())) : 0;
+    m_gutterDigits = maxLine > 0 && m_lineNumbers ? qMax(3, int(QString::number(maxLine).size())) : 0;
     setViewportMargins(gutterWidth(), 0, 0, 0);
     const QRect cr = contentsRect();
     m_gutter->setGeometry(cr.left(), cr.top(), gutterWidth(), cr.height());
@@ -825,7 +825,7 @@ void DiffView::paintEvent(QPaintEvent *e) {
             if (!m_splitRows.contains(n)) continue;
             p.setPen(divider);
             p.drawLine(QPointF(leftEnd + 0.5, r.top()), QPointF(leftEnd + 0.5, r.bottom() + 1));
-            if (m_meta[n].newLine > 0) {
+            if (m_meta[n].newLine > 0 && m_lineNumbers) {
                 p.setPen(number);
                 p.drawText(QRectF(leftEnd, r.top(), mid - leftEnd - cw, r.height()), Qt::AlignRight | Qt::AlignVCenter,
                            QString::number(m_meta[n].newLine));
@@ -919,7 +919,7 @@ DiffView::HeaderLayout DiffView::headerLayout(const QRectF &r, const FileHeader 
     bold.setBold(true);
     const QFontMetricsF bm(bold, viewport());
     const int slash = int(h.title.lastIndexOf(QLatin1Char('/')));
-    QString dir = h.title.contains(QStringLiteral(" → ")) || slash < 0 ? QString() : h.title.left(slash + 1);
+    QString dir = h.plainTitle || h.title.contains(QStringLiteral(" → ")) || slash < 0 ? QString() : h.title.left(slash + 1);
     QString name = dir.isEmpty() ? h.title : h.title.mid(slash + 1);
     const double nw = bm.horizontalAdvance(name);
     if (nw >= avail) {
@@ -1328,6 +1328,10 @@ void DiffView::renderFile(const FileDiff &f) {
     header.title = f.status == QLatin1Char('R') || f.status == QLatin1Char('C')
                        ? QStringLiteral("%1 → %2").arg(f.oldPath, f.newPath)
                        : f.path();
+    if (!f.title.isEmpty()) {
+        header.title = f.title;
+        header.plainTitle = true;
+    }
     header.status = f.status;
     header.binary = f.binary;
     header.actions = fileActionsFor(f);
@@ -1927,7 +1931,7 @@ QList<DiffView::Button> DiffView::visibleButtons() const {
 
 std::optional<DiffView::Button> DiffView::copyButton(const QRectF &r, const FileHeader &h) const {
     const QRectF rect = headerLayout(r, h).copy;
-    if (rect.isNull() || h.path.isEmpty()) return std::nullopt;
+    if (rect.isNull() || h.path.isEmpty() || h.plainTitle) return std::nullopt;
     return Button{rect, h.path, -1, CopyPathButton};
 }
 
