@@ -134,6 +134,8 @@ Beyond gitk, gitq prepares and makes commits (details in [docs/COMMIT_PREPARATIO
   Unstage all, context menu) or the diff's context menu.
 - Stage / discard / unstage single hunks from buttons on each `@@` line. A hunk is looked up again
   before it is applied, so a file changed in the meantime is never patched wrongly.
+- git runs in the background. Until the diff shows the outcome, the button clicked disappears, the
+  others are disabled (so a double click doesn't act twice), and the Files pane shows a spinner.
 - Discarded and deleted content is backed up in the object database; Edit ▸ Undo last discard
   restores it.
 - The Commit pane: message editor with a 72-column guide and summary length hints, a draft kept

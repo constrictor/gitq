@@ -14,6 +14,9 @@ public:
     enum RowAction { NoRowAction, StageRow, UnstageRow };
     void setRowAction(RowAction a) { m_action = a; }
     RowAction rowAction() const { return m_action; }
+    // A staging operation runs: the row button isn't shown, and a click where it was does nothing.
+    void setBusy(bool on) { m_busy = on; }
+    bool isBusy() const { return m_busy; }
 
     void paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &idx) const override;
     QSize sizeHint(const QStyleOptionViewItem &opt, const QModelIndex &idx) const override;
@@ -35,6 +38,7 @@ private:
                        const QColor &bg, double right) const;
 
     RowAction m_action = NoRowAction;
+    bool m_busy = false;
 };
 
 } // namespace gitq

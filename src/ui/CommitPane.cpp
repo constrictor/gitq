@@ -161,6 +161,12 @@ void CommitPane::setStaged(const StagedSummary &s) {
 
 QString CommitPane::message() const { return m_edit->toPlainText(); }
 
+void CommitPane::setStagingBusy(bool on) {
+    if (m_stagingBusy == on) return;
+    m_stagingBusy = on;
+    updateState();
+}
+
 void CommitPane::setMessage(const QString &text) { m_edit->setPlainText(text); }
 
 bool CommitPane::amend() const { return m_amend->isChecked(); }
@@ -221,7 +227,8 @@ void CommitPane::updateState() {
     m_info->setText(parts.join(QStringLiteral(" · ")));
 
     const bool hasMessage = !m_edit->toPlainText().trimmed().isEmpty();
-    m_commitButton->setEnabled(!m_busy && hasMessage && (m_staged.files > 0 || m_amend->isChecked() || merging));
+    m_commitButton->setEnabled(!m_busy && !m_stagingBusy && hasMessage &&
+                               (m_staged.files > 0 || m_amend->isChecked() || merging));
     m_commitButton->setText(m_busy ? tr("Committing…") : m_amend->isChecked() ? tr("Amend") : tr("Commit"));
     m_edit->setReadOnly(m_busy);
 }

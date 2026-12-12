@@ -38,8 +38,8 @@ bool FileListDelegate::editorEvent(QEvent *e, QAbstractItemModel *model, const Q
         auto *me = static_cast<QMouseEvent *>(e);
         const QRectF b = buttonRect(opt, idx);
         if (me->button() == Qt::LeftButton && !b.isNull() && b.contains(me->position())) {
-            if (e->type() == QEvent::MouseButtonRelease) emit rowActionClicked(idx);
-            return true;   // the click doesn't select the row
+            if (e->type() == QEvent::MouseButtonRelease && !m_busy) emit rowActionClicked(idx);
+            return true;   // the click doesn't select the row (nor, while busy, a second click of a double click)
         }
     }
     return QStyledItemDelegate::editorEvent(e, model, opt, idx);
@@ -47,7 +47,7 @@ bool FileListDelegate::editorEvent(QEvent *e, QAbstractItemModel *model, const Q
 
 double FileListDelegate::paintButton(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &idx,
                                      const QColor &fg, const QColor &bg, double right) const {
-    if (!(opt.state & QStyle::State_MouseOver)) return right;
+    if (m_busy || !(opt.state & QStyle::State_MouseOver)) return right;
     const QRectF b = buttonRect(opt, idx);
     if (b.isNull()) return right;
     QFont small = opt.font;

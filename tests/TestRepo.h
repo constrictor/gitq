@@ -31,6 +31,9 @@ public:
         env.insert(QStringLiteral("GIT_AUTHOR_DATE"), date);
         env.insert(QStringLiteral("GIT_COMMITTER_DATE"), date);
         env.insert(QStringLiteral("GIT_CONFIG_NOSYSTEM"), QStringLiteral("1"));
+        // Commands polled while gitq stages in the background (git status) must not take the index
+        // lock to refresh it, or gitq's git add / git apply could find the index locked.
+        env.insert(QStringLiteral("GIT_OPTIONAL_LOCKS"), QStringLiteral("0"));
         env.insert(QStringLiteral("HOME"), m_dir.path());
         p.setProcessEnvironment(env);
         p.start(QStringLiteral("git"), args);

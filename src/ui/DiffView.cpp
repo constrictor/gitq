@@ -408,6 +408,8 @@ void DiffView::clearAll() {
     m_hunkActions.clear();
     m_pressedButton.reset();
     m_hoverButton = {};
+    m_busyHunkFile.clear();   // its hunks are numbered anew
+    m_busyHunk = -1;
     m_headerEnd = 0;
     m_cardEnd = 0;
     m_avatarText.clear();
@@ -803,7 +805,8 @@ void DiffView::paintEvent(QPaintEvent *e) {
             const QList<Button> buttons = hunkButtons(r, m_meta[n].path, m_meta[n].hunk, it.value());
             if (buttons.isEmpty()) continue;
             p.fillRect(QRectF(buttons.last().rect.left() - 8, r.top(), r.right() - buttons.last().rect.left() + 8, r.height()), hunkBg);
-            for (const Button &bt : buttons) paintButton(&p, bt, hunkBg);
+            for (const Button &bt : buttons)
+                if (!hiddenWhileBusy(bt)) paintButton(&p, bt, hunkBg);
         }
     }
     if (m_splitWidth > 0 && !m_splitRows.isEmpty()) {
@@ -939,7 +942,7 @@ double DiffView::headerRightParts(QPainter *p, const QRectF &r, const FileHeader
     const QFontMetricsF fm(st.uiFont, viewport());
     double right = r.right() - 10;
     for (const Button &b : headerButtons(r, h)) {
-        if (p) paintButton(p, b, bg);
+        if (p && !hiddenWhileBusy(b)) paintButton(p, b, bg);
         right = qMin(right, b.rect.left() - 14);
     }
     if (p) p->setFont(st.uiFont);
@@ -1941,17 +1944,47 @@ QRectF DiffView::copyPathButton(const QString &path) const {
 }
 
 std::optional<DiffView::Button> DiffView::buttonAt(const QPointF &pos) const {
+    // While a staging operation runs only the copy buttons act.
+    auto active = [this](const Button &b) -> std::optional<Button> {
+        if (m_actionsBusy && b.action != CopyPathButton) return std::nullopt;
+        return b;
+    };
     FileHeader h;
     const QRectF sticky = stickyHeader(&h);
     if (!sticky.isNull() && sticky.contains(pos)) {   // the sticky header covers what is under it
         for (const Button &b : headerButtons(sticky, h))
-            if (b.rect.contains(pos)) return b;
+            if (b.rect.contains(pos)) return active(b);
         if (auto c = copyButton(sticky, h); c && c->rect.contains(pos)) return c;
         return std::nullopt;
     }
     for (const Button &b : visibleButtons())
-        if (b.rect.contains(pos)) return b;
+        if (b.rect.contains(pos)) return active(b);
     return std::nullopt;
+}
+
+void DiffView::setActionsBusy(const QStringList &files, const QString &hunkFile, int hunk) {
+    m_actionsBusy = true;
+    m_busyFiles = QSet<QString>(files.cbegin(), files.cend());
+    m_busyHunkFile = hunkFile;
+    m_busyHunk = hunk;
+    m_pressedButton.reset();
+    m_hoverButton = {};
+    viewport()->setCursor(Qt::IBeamCursor);
+    viewport()->update();
+}
+
+void DiffView::clearActionsBusy() {
+    if (!m_actionsBusy) return;
+    m_actionsBusy = false;
+    m_busyFiles.clear();
+    m_busyHunkFile.clear();
+    m_busyHunk = -1;
+    viewport()->update();
+}
+
+bool DiffView::hiddenWhileBusy(const Button &b) const {
+    if (!m_actionsBusy || b.action == CopyPathButton) return false;
+    return m_busyFiles.contains(b.path) || (b.hunk >= 0 && b.hunk == m_busyHunk && b.path == m_busyHunkFile);
 }
 
 void DiffView::paintButton(QPainter *p, const Button &b, const QColor &base) const {
@@ -1973,14 +2006,16 @@ void DiffView::paintButton(QPainter *p, const Button &b, const QColor &base) con
         return;
     }
     const bool danger = b.action == DiscardAction || b.action == DeleteAction;
+    const bool disabled = m_actionsBusy;   // a staging operation runs
     p->save();
     p->setRenderHint(QPainter::Antialiasing, true);
-    p->setPen(Settings::mix(base, st.fgColor, hover ? 0.4 : 0.25));
+    p->setPen(Settings::mix(base, st.fgColor, disabled ? 0.12 : hover ? 0.4 : 0.25));
     p->setBrush(Settings::mix(base, hover ? (danger ? removedColor() : st.fgColor) : st.bgColor, hover ? 0.18 : 0.6));
     const QRectF r = b.rect.adjusted(0.5, 0.5, -0.5, -0.5);
     p->drawRoundedRect(r, r.height() * 0.3, r.height() * 0.3);
     p->setFont(buttonFont());
-    p->setPen(danger ? removedColor() : st.fgColor);
+    const QColor fg = danger ? removedColor() : st.fgColor;
+    p->setPen(disabled ? Settings::mix(fg, base, 0.6) : fg);
     p->drawText(b.rect, Qt::AlignCenter, actionLabel(b.action, b.hunk >= 0));
     p->restore();
 }

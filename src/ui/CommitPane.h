@@ -48,6 +48,9 @@ public:
     bool amend() const;
     void setAmend(bool on);
     bool isBusy() const { return m_busy; }
+    // A staging operation runs: Commit waits for it (git would find the index locked, or commit
+    // without the change being staged).
+    void setStagingBusy(bool on);
 
     void applyFonts();
     // Commits now (Ctrl+Return); does nothing if the button is disabled.
@@ -78,6 +81,7 @@ private:
     QString m_stashedDraft;   // the draft while the amend box shows HEAD's message
     bool m_loading = false;   // setting the text programmatically
     bool m_busy = false;
+    bool m_stagingBusy = false;
 };
 
 } // namespace gitq

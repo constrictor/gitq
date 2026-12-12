@@ -5,6 +5,7 @@
 #include "model/CommitModel.h"
 #include "model/FileListModel.h"
 #include "ui/BlameWindow.h"
+#include "ui/BusyOverlay.h"
 #include "ui/Choice.h"
 #include "ui/CommitListView.h"
 #include "ui/CommitPane.h"
@@ -39,6 +40,7 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QScrollBar>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QShortcut>
 #include <QSpinBox>
@@ -123,6 +125,7 @@ RepoTab::RepoTab(Repository repo, const QStringList &args, const QString &prefix
     // Local changes: re-read them when git changes the repository (index, HEAD, refs written by the
     // command line or another tool), shortly after the changes stop.
     connect(&m_localWatcher, &QFutureWatcher<LocalState>::finished, this, &RepoTab::onLocalStateReady);
+    connect(&m_opWatcher, &QFutureWatcher<LocalOpJob>::finished, this, &RepoTab::onLocalOpDone);
     m_refreshTimer = new QTimer(this);
     m_refreshTimer->setSingleShot(true);
     m_refreshTimer->setInterval(300);
@@ -156,6 +159,7 @@ RepoTab::~RepoTab() {
     m_diffWatcher.waitForFinished();
     m_nearbyWatcher.waitForFinished();
     m_localWatcher.waitForFinished();
+    m_opWatcher.waitForFinished();   // git changing the index or the work tree
     delete m_diffPane;
     delete m_filesPane;
     delete m_commitPane;
@@ -503,6 +507,7 @@ void RepoTab::buildUi() {
     m_files->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_files->setContextMenuPolicy(Qt::CustomContextMenu);
     rl->addWidget(m_files, 1);
+    m_filesBusy = new BusyOverlay(m_files);   // while staging operations run
 
     // --- commit pane
     m_commitPane = new CommitPane(&m_repo);
@@ -747,6 +752,7 @@ void RepoTab::startLoad(bool keepSelection) {
     m_fillingFiles = false;
     m_progress->show();
     m_loadTimer.start();
+    m_loading = true;
     m_loader->start(m_repoPath, m_opts);
     updateCommitPane();
     refreshLocalChanges();
@@ -773,6 +779,7 @@ void RepoTab::onCommitsLoaded(const CommitPtrList &batch) {
 }
 
 void RepoTab::onLoadFinished(const QString &error) {
+    m_loading = false;
     m_progress->hide();
     m_model->finishLoading();
 #ifdef __GLIBC__
@@ -793,6 +800,7 @@ void RepoTab::onLoadFinished(const QString &error) {
     m_selectFirstWhenDone = false;
     m_pendingSelect.reset();
     if (!m_findSpec.isEmpty() && m_findSpec.type != FindSpec::Containing) runFind();
+    settleLocalOp();   // the rows shown again without their diff (another row is selected, say)
 }
 
 void RepoTab::rereadRefs() {
@@ -1034,6 +1042,8 @@ void RepoTab::startDiff() {
 void RepoTab::onDiffReady() {
     DiffJob job = m_diffWatcher.result();
     if (job.seq != m_diffSeq) return;
+    m_diffDoneSeq = job.seq;
+    const auto settle = qScopeGuard([this] { settleLocalOp(); });   // shown, or unchanged
     if (job.seq == m_quietDiffSeq && !m_fullTreeMode->isChecked()) {
         // A refresh of the local changes shown: nothing to do if they are the same.
         auto same = [](const DiffResult &a, const DiffResult &b) {
@@ -1756,7 +1766,7 @@ void RepoTab::fileMenu(const QPoint &pos) {
         const int n = int(files.size());
         auto add = [&](int action, const QString &text) {
             QAction *a = menu.addAction(text, this, [this, files, action] { fileAction(files, action); });
-            a->setEnabled(actions & action);
+            a->setEnabled((actions & action) && !localOpBusy());
         };
         if (set == DiffView::WorkdirActions) {
             add(DiffView::StageAction, n == 1 ? tr("Stage") : tr("Stage %n files", nullptr, n));
@@ -1815,7 +1825,8 @@ void RepoTab::diffMenu(const DiffLineInfo &info, const QPoint &pos) {
         for (int action : {int(DiffView::StageAction), int(DiffView::UnstageAction), int(DiffView::DiscardAction)})
             if (hunks & action)
                 menu.addAction(DiffView::actionLabel(action, true), this,
-                               [this, info, action] { hunkAction(info.path, info.hunk, action); });
+                               [this, info, action] { hunkAction(info.path, info.hunk, action); })
+                    ->setEnabled(!localOpBusy());
         for (int action : {int(DiffView::StageAction), int(DiffView::UnstageAction), int(DiffView::DiscardAction),
                            int(DiffView::DeleteAction)})
             if (files & action) {
@@ -1823,7 +1834,8 @@ void RepoTab::diffMenu(const DiffLineInfo &info, const QPoint &pos) {
                                      : action == DiffView::UnstageAction ? tr("Unstage file")
                                      : action == DiffView::DiscardAction ? tr("Discard file changes")
                                                                          : tr("Delete untracked file");
-                menu.addAction(text, this, [this, info, action] { fileAction({info.path}, action); });
+                menu.addAction(text, this, [this, info, action] { fileAction({info.path}, action); })
+                    ->setEnabled(!localOpBusy());
             }
     }
     if (canUndoDiscard() && localActionSet() == DiffView::WorkdirActions)
@@ -1847,11 +1859,13 @@ DiffView::ActionSet RepoTab::localActionSet() const {
 void RepoTab::updateLocalUi() {
     const DiffView::ActionSet set = m_fullTreeMode->isChecked() ? DiffView::NoActions : localActionSet();
     const bool any = !allLocalFiles().isEmpty();
-    m_stageAllBtn->setVisible(set == DiffView::WorkdirActions && any);
-    m_unstageAllBtn->setVisible(set == DiffView::IndexActions && any);
+    const bool busy = localOpBusy();   // the buttons come back once its outcome is shown
+    m_stageAllBtn->setVisible(set == DiffView::WorkdirActions && any && !busy);
+    m_unstageAllBtn->setVisible(set == DiffView::IndexActions && any && !busy);
     m_fileDelegate->setRowAction(set == DiffView::WorkdirActions ? FileListDelegate::StageRow
                                  : set == DiffView::IndexActions ? FileListDelegate::UnstageRow
                                                                  : FileListDelegate::NoRowAction);
+    m_fileDelegate->setBusy(busy);
     m_files->viewport()->update();
 }
 
@@ -1866,6 +1880,7 @@ void RepoTab::updateCommitPane() {
 
 void RepoTab::refreshLocalChanges() {
     if (!m_activated || m_repo.isBare()) return;
+    if (m_opPhase == LocalOpPhase::Running) return;   // read once git is done (onLocalOpDone())
     if (m_localWatcher.isRunning()) {
         m_localPending = true;
         return;
@@ -1892,6 +1907,10 @@ void RepoTab::onLocalStateReady() {
         refreshLocalChanges();
         return;   // a newer state is on its way
     }
+    m_opStatePending = false;
+    // Whatever the state leads to (nothing, the diff refreshed, a reload), the outcome of a staging
+    // operation is shown once that is done.
+    const auto settle = qScopeGuard([this] { settleLocalOp(); });
     if (m_commitPane) m_commitPane->setStaged(st.staged);
     if (m_loader->isRunning()) return;   // the load in progress shows the current state
     if (st.head != m_refs.head) {         // committed, checked out or reset outside gitq
@@ -1960,6 +1979,7 @@ QStringList RepoTab::allLocalFiles() const {
 }
 
 void RepoTab::fileAction(const QStringList &pathsIn, int action) {
+    if (localOpBusy()) return;   // one at a time: the buttons show the files as they were
     // Only files that offer the action (e.g. not files inside submodules).
     QStringList paths;
     for (const QString &p : pathsIn)
@@ -1970,52 +1990,58 @@ void RepoTab::fileAction(const QStringList &pathsIn, int action) {
         if (files.size() > 10) shown << tr("… and %n more", nullptr, int(files.size() - 10));
         return shown.join(QLatin1Char('\n'));
     };
-    QList<DiscardBackup> backups;
-    OpResult r;
-    QString what;
+    const QString count = fileCount(int(paths.size()));
     switch (action) {
-    case DiffView::StageAction:
-        what = tr("Stage");
-        r = Ops::stageFiles(m_repo, withOldPaths(paths));
-        if (r.ok) r.message = tr("Staged %1").arg(fileCount(int(paths.size())));
-        break;
-    case DiffView::UnstageAction:
-        what = tr("Unstage");
-        r = Ops::unstageFiles(m_repo, withOldPaths(paths));
-        if (r.ok) r.message = tr("Unstaged %1").arg(fileCount(int(paths.size())));
-        break;
+    case DiffView::StageAction: {
+        const QStringList all = withOldPaths(paths);
+        startLocalOp(tr("Stage"), tr("Staging…"), tr("Staged %1").arg(count),
+                     [all](const Repository &repo, QList<DiscardBackup> *) { return Ops::stageFiles(repo, all); },
+                     paths);
+        return;
+    }
+    case DiffView::UnstageAction: {
+        const QStringList all = withOldPaths(paths);
+        startLocalOp(tr("Unstage"), tr("Unstaging…"), tr("Unstaged %1").arg(count),
+                     [all](const Repository &repo, QList<DiscardBackup> *) { return Ops::unstageFiles(repo, all); },
+                     paths);
+        return;
+    }
     case DiffView::DiscardAction: {
-        what = tr("Discard");
         const auto answer = QMessageBox::question(
             this, tr("Discard changes"),
             tr("Discard the changes to these files? They go back to their staged version.\n\n%1\n\n"
                "A copy is kept: Edit ▸ Undo last discard brings the changes back.")
                 .arg(listing(paths)),
             QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel);
-        if (answer != QMessageBox::Discard) return;
-        r = Ops::discardFiles(m_repo, paths, &backups);
-        if (r.ok) r.message = tr("Discarded the changes to %1").arg(fileCount(int(paths.size())));
-        break;
+        if (answer != QMessageBox::Discard || localOpBusy()) return;
+        startLocalOp(tr("Discard"), tr("Discarding…"), tr("Discarded the changes to %1").arg(count),
+                     [paths](const Repository &repo, QList<DiscardBackup> *backups) {
+                         return Ops::discardFiles(repo, paths, backups);
+                     },
+                     paths);
+        return;
     }
     case DiffView::DeleteAction: {
-        what = tr("Delete");
         const auto answer = QMessageBox::question(
             this, tr("Delete untracked files"),
             tr("Delete these untracked files?\n\n%1\n\nA copy is kept: Edit ▸ Undo last discard brings them back.")
                 .arg(listing(paths)),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
-        if (answer != QMessageBox::Yes) return;
-        r = Ops::deleteUntracked(m_repo, paths, &backups);
-        if (r.ok) r.message = tr("Deleted %1").arg(fileCount(int(paths.size())));
-        break;
+        if (answer != QMessageBox::Yes || localOpBusy()) return;
+        startLocalOp(tr("Delete"), tr("Deleting…"), tr("Deleted %1").arg(count),
+                     [paths](const Repository &repo, QList<DiscardBackup> *backups) {
+                         return Ops::deleteUntracked(repo, paths, backups);
+                     },
+                     paths);
+        return;
     }
     default:
         return;
     }
-    afterLocalOp(r, what, backups);
 }
 
 void RepoTab::hunkAction(const QString &path, int hunk, int action) {
+    if (localOpBusy()) return;   // one at a time: the hunks shown may have changed
     if (!(m_diff->hunkActions(path) & action)) return;
     for (const FileDiff &f : m_diff->result().files) {
         if (f.path() != path || !f.inSubmodule.isEmpty()) continue;
@@ -2035,15 +2061,72 @@ void RepoTab::hunkAction(const QString &path, int hunk, int action) {
         const int at = int(files.indexOf(path));
         if (const std::optional<int> offset = m_diff->hunkLineOffset(path, hunk); offset && at >= 0)
             m_hunkAnchor = HunkAnchor{m_selected, path, hunk, *offset, files.mid(0, at), files.mid(at + 1)};
-        QList<DiscardBackup> backups;
-        OpResult r = Ops::applyHunk(m_repo, ref, op, &backups);
-        if (!r.ok) m_hunkAnchor.reset();
-        if (r.ok) r.message = op == Ops::StageHunk     ? tr("Staged a hunk of %1").arg(path)
-                              : op == Ops::UnstageHunk ? tr("Unstaged a hunk of %1").arg(path)
-                                                       : tr("Discarded a hunk of %1").arg(path);
-        afterLocalOp(r, DiffView::actionLabel(action, true), backups);
+        const QString busy = op == Ops::StageHunk     ? tr("Staging…")
+                             : op == Ops::UnstageHunk ? tr("Unstaging…")
+                                                      : tr("Discarding…");
+        const QString done = op == Ops::StageHunk     ? tr("Staged a hunk of %1").arg(path)
+                             : op == Ops::UnstageHunk ? tr("Unstaged a hunk of %1").arg(path)
+                                                      : tr("Discarded a hunk of %1").arg(path);
+        startLocalOp(DiffView::actionLabel(action, true), busy, done,
+                     [ref, op](const Repository &repo, QList<DiscardBackup> *backups) {
+                         return Ops::applyHunk(repo, ref, op, backups);
+                     },
+                     {}, path, hunk);
         return;
     }
+}
+
+void RepoTab::startLocalOp(const QString &what, const QString &busyText, const QString &okMessage, LocalWork work,
+                           const QStringList &files, const QString &hunkFile, int hunk) {
+    m_opPhase = LocalOpPhase::Running;
+    m_opWhat = what;
+    m_opOkMessage = okMessage;
+    m_diff->setActionsBusy(files, hunkFile, hunk);
+    m_filesBusy->start(busyText);
+    if (m_commitPane) m_commitPane->setStagingBusy(true);
+    updateLocalUi();
+    emit statusMessage(busyText, 0);
+    const QString path = m_repoPath;
+    m_opWatcher.setFuture(QtConcurrent::run([path, work] {
+        LocalOpJob job;
+        try {
+            const Repository repo = Repository::open(path);
+            job.result = work(repo, &job.backups);
+        } catch (const GitError &e) {
+            job.result = OpResult::fail(e.message());
+        }
+        return job;
+    }));
+}
+
+void RepoTab::onLocalOpDone() {
+    const LocalOpJob job = m_opWatcher.result();
+    // The diffs started from now on show the outcome; the local state is read again first.
+    m_opPhase = LocalOpPhase::Refreshing;
+    m_opDiffSeq = m_diffSeq;
+    m_opStatePending = m_activated && !m_repo.isBare();
+    if (!job.result.ok) m_hunkAnchor.reset();
+    afterLocalOp(job.result.ok ? OpResult{true, false, m_opOkMessage, {}} : job.result, m_opWhat, job.backups);
+}
+
+void RepoTab::settleLocalOp() {
+    if (m_opPhase != LocalOpPhase::Refreshing) return;
+    if (m_opStatePending) return;   // the local state is being read
+    if (m_diffSeq > m_opDiffSeq) {
+        // A diff made since the operation: done once it is shown.
+        if (m_diffDoneSeq == m_diffSeq) endLocalOp();
+        return;
+    }
+    if (m_loading) return;   // the reload selects the row shown again, which shows its diff
+    endLocalOp();
+}
+
+void RepoTab::endLocalOp() {
+    m_opPhase = LocalOpPhase::None;
+    m_diff->clearActionsBusy();
+    m_filesBusy->stop();
+    if (m_commitPane) m_commitPane->setStagingBusy(false);
+    updateLocalUi();
 }
 
 void RepoTab::afterLocalOp(const OpResult &r, const QString &what, const QList<DiscardBackup> &backups) {
@@ -2051,14 +2134,17 @@ void RepoTab::afterLocalOp(const OpResult &r, const QString &what, const QList<D
         m_discards.append(backups);
         while (m_discards.size() > 50) m_discards.removeFirst();
     }
-    if (!r.ok) QMessageBox::warning(this, tr("%1 failed").arg(what), r.message);
-    else if (!r.message.isEmpty()) emit statusMessage(r.message, 5000);
-    m_refreshTimer->stop();
+    // Refreshed first: the view shows what happened while a failure is reported. (The git directory
+    // watcher refreshes again shortly after git's last change, which also picks up work tree edits
+    // made meanwhile.)
     refreshLocalChanges();
+    emit statusMessage(r.ok ? r.message : QString(), r.ok ? 5000 : 0);
+    if (!r.ok) QMessageBox::warning(this, tr("%1 failed").arg(what), r.message);
+    settleLocalOp();   // nothing to read (bare repository, say)
 }
 
 void RepoTab::undoDiscard() {
-    if (m_discards.isEmpty()) return;
+    if (m_discards.isEmpty() || localOpBusy()) return;
     const QList<DiscardBackup> last = m_discards.last();
     QStringList files;
     for (const DiscardBackup &b : last) files << b.path;
@@ -2067,15 +2153,18 @@ void RepoTab::undoDiscard() {
         tr("Bring back the discarded content of these files? It replaces what they hold now.\n\n%1")
             .arg(files.mid(0, 10).join(QLatin1Char('\n'))),
         QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Yes);
-    if (answer != QMessageBox::Yes) return;
+    if (answer != QMessageBox::Yes || localOpBusy() || m_discards.isEmpty()) return;
     m_discards.removeLast();
-    OpResult r;
-    for (const DiscardBackup &b : last) {
-        OpResult one = Ops::restoreDiscarded(m_repo, b);
-        if (!one.ok) r = one;
-    }
-    if (r.ok) r.message = tr("Restored %1").arg(fileCount(int(last.size())));
-    afterLocalOp(r, tr("Undo discard"), {});
+    startLocalOp(tr("Undo discard"), tr("Restoring…"), tr("Restored %1").arg(fileCount(int(last.size()))),
+                 [last](const Repository &repo, QList<DiscardBackup> *) {
+                     OpResult r;
+                     for (const DiscardBackup &b : last) {
+                         OpResult one = Ops::restoreDiscarded(repo, b);
+                         if (!one.ok) r = one;
+                     }
+                     return r;
+                 },
+                 files);
 }
 
 void RepoTab::onCommitted(const OpResult &r) {

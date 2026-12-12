@@ -40,6 +40,18 @@ After each operation the rows, the diff and the file list are refreshed in place
 position and the file selection are kept. If the row shown becomes empty (everything was staged,
 say), the other row is shown.
 
+git runs in the background, so the window stays responsive while it works (clean/smudge filters
+such as git-lfs can take a while). From the click until the refreshed diff is shown:
+
+- the button clicked disappears: the hunk's buttons for a hunk, the file's (on its header bar and
+  its hunks) for a file, all of them for Stage all / Unstage all;
+- the other buttons are shown disabled and do nothing, and the matching context menu entries, Stage
+  all / Unstage all, the Files pane's row button, Undo last discard and Commit are unavailable. A
+  double click, or a click on another hunk whose position the operation may change, can't act on
+  what is no longer shown;
+- the Files pane is dimmed and shows a spinner with what is being done ("Staging…"). It fades in
+  and out, so a quick operation shows as a brief dimming.
+
 Hunk buttons are offered only where git can apply the hunk as shown. They are hidden when:
 
 - the old or new version of the files is shown instead of the diff;
@@ -151,7 +163,11 @@ applied, the user is told, and the diff refreshes.
 - `CommitPane` is the Commit pane. It commits with `GitCli::runAsync` so that slow hooks don't block
   the UI.
 - `RepoTab` connects these to `Ops`, keeps the discard backups for undo, and refreshes the local
-  changes:
+  changes. `startLocalOp()` runs an operation's git commands on a worker thread with a repository
+  handle of its own. One operation runs at a time: from the start until the refreshed view, which
+  `settleLocalOp()` waits for, the buttons are disabled (`DiffView::setActionsBusy()`,
+  `FileListDelegate::setBusy()`, `CommitPane::setStagingBusy()`) and `BusyOverlay` covers the file
+  list. The refresh:
   - `refreshLocalChanges()` reads the status in the background.
   - If the same rows still apply, only the diff is redone, and it is redisplayed only if it
     changed.
@@ -173,8 +189,11 @@ applied, the user is told, and the diff refreshes.
   - a rejecting `commit-msg` hook;
   - drafts and merge messages;
   - untracked files.
-- `tests/tst_mainwindow.cpp` (`commitPreparation`, `commitPaneDocked`) drives the window:
+- `tests/tst_mainwindow.cpp` (`commitPreparation`, `stagingWaitsForOutcome`, `commitPaneDocked`)
+  drives the window:
   - clicks a Stage hunk button;
+  - checks that, until the outcome is shown, buttons are disabled, a second click does nothing and the
+    file list shows the spinner;
   - stages a new file;
   - checks the staged row's buttons;
   - types a message (checking that list shortcuts don't fire), commits with Ctrl+Return, and

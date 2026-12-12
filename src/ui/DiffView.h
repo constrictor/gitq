@@ -10,6 +10,7 @@
 #include <QHash>
 #include <QMap>
 #include <QPlainTextEdit>
+#include <QSet>
 #include <optional>
 
 class QPainter;
@@ -76,6 +77,12 @@ public:
     int hunkActions(const QString &path) const;
     // Text of an action's button ("Stage", "Stage hunk", ...).
     static QString actionLabel(int action, bool hunk);
+    // A staging operation runs: no button acts until clearActionsBusy(). The buttons of `files`
+    // (their header bars and hunks) and of hunk `hunk` of `hunkFile` disappear; the others are shown
+    // disabled. Kept while diffs are shown, until cleared.
+    void setActionsBusy(const QStringList &files, const QString &hunkFile = {}, int hunk = -1);
+    void clearActionsBusy();
+    bool actionsBusy() const { return m_actionsBusy; }
     // The diff shown (the last appendDiff()).
     const DiffResult &result() const { return m_lastResult; }
 
@@ -264,6 +271,12 @@ private:
     QHash<int, int> m_hunkActions;          // block number of a hunk line -> its buttons
     std::optional<Button> m_pressedButton;
     QRectF m_hoverButton;
+    // setActionsBusy(): the buttons that are not shown, and whether the others are disabled.
+    bool m_actionsBusy = false;
+    QSet<QString> m_busyFiles;
+    QString m_busyHunkFile;
+    int m_busyHunk = -1;
+    bool hiddenWhileBusy(const Button &b) const;
     QList<DiffLineInfo> m_meta;             // per block
     QList<quint8> m_style;                  // per block
     QList<quint8> m_markLen;                // per block: length of the +/- marks at its start

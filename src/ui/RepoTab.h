@@ -20,6 +20,7 @@
 #include <QSet>
 #include <QTemporaryDir>
 #include <QWidget>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -38,6 +39,7 @@ class QTreeView;
 
 namespace gitq {
 
+class BusyOverlay;
 class Choice;
 class CommitPane;
 class FileListDelegate;
@@ -89,7 +91,7 @@ public:
     // window is activated and after staging operations.
     void refreshLocalChanges();
     // Restores the files of the last discard / delete.
-    bool canUndoDiscard() const { return !m_discards.isEmpty(); }
+    bool canUndoDiscard() const { return !m_discards.isEmpty() && !localOpBusy(); }
     void undoDiscard();
 
     // Settings changed (preferences, font size, theme): re-apply them and redisplay.
@@ -115,6 +117,12 @@ private:
         Oid head;
         StagedSummary staged;
     };
+    struct LocalOpJob {
+        OpResult result;
+        QList<DiscardBackup> backups;
+    };
+    // The git commands of a staging operation, run in the background with a repository of its own.
+    using LocalWork = std::function<OpResult(const Repository &repo, QList<DiscardBackup> *backups)>;
 
     // construction
     void buildUi();
@@ -239,6 +247,19 @@ private:
     QStringList allLocalFiles() const;
     void fileAction(const QStringList &paths, int action);
     void hunkAction(const QString &path, int hunk, int action);
+    // A staging operation (stage, unstage, discard, delete, undo discard): `work` runs in the
+    // background. Until the view shows its outcome no other one can be started: the buttons of the
+    // files `files`, or of hunk `hunk` of `hunkFile`, disappear, the other buttons are disabled, and
+    // the Files pane shows a spinner with `busyText`. `what` names the operation in a failure
+    // message, `okMessage` is shown in the status bar when it succeeds.
+    void startLocalOp(const QString &what, const QString &busyText, const QString &okMessage, LocalWork work,
+                      const QStringList &files, const QString &hunkFile = {}, int hunk = -1);
+    void onLocalOpDone();
+    bool localOpBusy() const { return m_opPhase != LocalOpPhase::None; }
+    // After the operation: ends it once nothing that shows its outcome is still to come (the local
+    // state being read, the diff of the row shown, the reload that brings rows back).
+    void settleLocalOp();
+    void endLocalOp();
     void afterLocalOp(const OpResult &r, const QString &what, const QList<DiscardBackup> &backups);
     void onCommitted(const OpResult &r);
 
@@ -367,6 +388,17 @@ private:
     QFileSystemWatcher *m_gitWatcher = nullptr;
     QTimer *m_refreshTimer = nullptr;
     QList<QList<DiscardBackup>> m_discards;   // backups of discards / deletes, oldest first
+    // The staging operation in progress: its git commands run, then the view is refreshed (the
+    // diffs started after m_opDiffSeq show its outcome).
+    enum class LocalOpPhase { None, Running, Refreshing };
+    LocalOpPhase m_opPhase = LocalOpPhase::None;
+    QFutureWatcher<LocalOpJob> m_opWatcher;
+    QString m_opWhat, m_opOkMessage;
+    quint64 m_opDiffSeq = 0;
+    bool m_opStatePending = false;   // Refreshing: the local state is still being read
+    quint64 m_diffDoneSeq = 0;       // the last diff onDiffReady() took (shown, or unchanged)
+    bool m_loading = false;          // startLoad() until onLoadFinished()
+    BusyOverlay *m_filesBusy = nullptr;
     std::shared_ptr<std::atomic<bool>> m_nearbyCancel;
     FindSpec m_findSpec;
     bool m_contentSearchDone = true;

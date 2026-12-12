@@ -3,10 +3,12 @@
 #include "TestRepo.h"
 #include "model/CommitModel.h"
 #include "model/FileListModel.h"
+#include "ui/BusyOverlay.h"
 #include "ui/Choice.h"
 #include "ui/CommitListView.h"
 #include "ui/CommitPane.h"
 #include "ui/DiffView.h"
+#include "ui/FileListDelegate.h"
 #include "ui/MainWindow.h"
 #include "ui/PrefsDialog.h"
 #include "ui/RepoTab.h"
@@ -1219,6 +1221,69 @@ private slots:
                                   Q_ARG(int, DiffView::StageAction));
         QTRY_COMPARE(diff->hunkCount(f), 1);
         QTRY_COMPARE(diff->hunkLineOffset(g, 0).value_or(-999), 10);
+    }
+
+    void stagingWaitsForOutcome() {
+        QByteArray text;
+        for (int i = 1; i <= 60; ++i) text += QByteArray::number(i) + '\n';
+        QByteArray changed = text;
+        changed.replace("\n5\n", "\nfive\n").replace("\n40\n", "\nforty\n");
+        test::TestRepo r;
+        r.commit("Base", {{"a.txt", text}, {"b.txt", text}});
+        r.write("a.txt", changed);
+        r.write("b.txt", text + "b\n");
+        const QString a = QStringLiteral("a.txt"), b = QStringLiteral("b.txt");
+
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowActive(&w));
+        waitLoaded(&w);
+        child<QTreeView>(&w, "commitList")->setCurrentIndex(model(&w)->index(0, 0));
+        auto *diff = child<DiffView>(&w, "diffView");
+        QTRY_COMPARE(diff->hunkCount(a), 2);
+        auto *overlay = child<BusyOverlay>(&w, "busyOverlay");
+        auto *stageAll = child<QToolButton>(&w, "stageAll");
+        auto *rows = qobject_cast<FileListDelegate *>(child<QTreeView>(&w, "fileList")->itemDelegate());
+        QVERIFY(rows);
+        QTRY_VERIFY(stageAll->isVisible());
+        QVERIFY(!diff->actionsBusy() && !overlay->isRunning() && !rows->isBusy());
+
+        // Click a.txt's first "Stage hunk": git runs in the background, no button acts and the file
+        // list shows a spinner until the refreshed diff is shown.
+        diff->scrollToFile(a);
+        QTextBlock hunkLine;
+        for (QTextBlock blk = diff->document()->begin(); blk.isValid(); blk = blk.next())
+            if (blk.text().startsWith(QStringLiteral("@@ -2,7"))) hunkLine = blk;
+        QVERIFY(hunkLine.isValid());
+        const QPoint button(diff->viewport()->width() - 20, diff->cursorRect(QTextCursor(hunkLine)).center().y());
+        QTest::mouseClick(diff->viewport(), Qt::LeftButton, {}, button);
+        QVERIFY(diff->actionsBusy());
+        QVERIFY(overlay->isRunning());
+        QCOMPARE(overlay->text(), QStringLiteral("Staging…"));
+        QVERIFY(rows->isBusy());
+        QVERIFY(!stageAll->isVisible());
+        // A second click, and another file's button, do nothing meanwhile.
+        QTest::mouseClick(diff->viewport(), Qt::LeftButton, {}, button);
+        QMetaObject::invokeMethod(diff, "fileActionRequested", Q_ARG(QString, b), Q_ARG(int, DiffView::StageAction));
+
+        QTRY_VERIFY(!diff->actionsBusy());
+        QVERIFY(!overlay->isRunning());
+        QVERIFY(!rows->isBusy());
+        QVERIFY(stageAll->isVisible());
+        QCOMPARE(model(&w)->rowCount(), 3);   // the staged changes row came
+        QVERIFY(m_selectedIsWorkdir(&w));
+        QVERIFY(!diffText(&w).contains(QStringLiteral("+five")) && diffText(&w).contains(QStringLiteral("+forty")));
+        QCOMPARE(r.git({"diff", "--cached", "--name-only"}).trimmed(), a);   // the hunk once, b.txt not
+        QCOMPARE(r.git({"show", ":a.txt"}).count(QStringLiteral("five")), 1);
+        QVERIFY(!r.git({"show", ":a.txt"}).contains(QStringLiteral("forty")));
+
+        // The buttons act again.
+        QMetaObject::invokeMethod(diff, "fileActionRequested", Q_ARG(QString, b), Q_ARG(int, DiffView::StageAction));
+        QVERIFY(diff->actionsBusy());
+        QTRY_VERIFY(!diff->actionsBusy());
+        QCOMPARE(r.git({"diff", "--cached", "--name-only"}).trimmed(), QStringLiteral("a.txt\nb.txt"));
+        QVERIFY(!diffFiles(&w).contains(b));
     }
 
     void onlySelectedFiles() {
