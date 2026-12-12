@@ -480,6 +480,7 @@ private slots:
         };
         clickButton(QStringLiteral("a"));
         QTRY_COMPARE(r.git({"diff", "--cached", "--name-only"}).trimmed(), QStringLiteral("a/x.txt\na/y.txt"));
+        QTRY_VERIFY(!child<DiffView>(&w, "diffView")->actionsBusy());   // the buttons act again
 
         // The staged row: Unstage the folder again.
         QTRY_VERIFY(model(&w)->rowOf(Oid::indexId()) >= 0);
@@ -1130,6 +1131,8 @@ private slots:
         QMetaObject::invokeMethod(diff, "fileActionRequested", Q_ARG(QString, QStringLiteral("new.txt")),
                                   Q_ARG(int, DiffView::StageAction));
         QTRY_VERIFY(r.git({"status", "--porcelain"}).contains(QStringLiteral("A  new.txt")));
+        // Done once the view shows it (until then the buttons, and Commit, wait).
+        QTRY_VERIFY(!diff->actionsBusy());
 
         // The staged row offers Unstage.
         list->setCurrentIndex(model(&w)->index(model(&w)->rowOf(Oid::indexId()), 0));
