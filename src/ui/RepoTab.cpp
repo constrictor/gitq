@@ -5,6 +5,7 @@
 #include "model/CommitModel.h"
 #include "model/FileListModel.h"
 #include "ui/BlameWindow.h"
+#include "ui/BranchPicker.h"
 #include "ui/BusyOverlay.h"
 #include "ui/Choice.h"
 #include "ui/CommitListView.h"
@@ -201,9 +202,10 @@ void RepoTab::buildUi() {
     m_list->header()->resizeSection(CommitModel::AuthorColumn, 180);
     m_list->header()->resizeSection(CommitModel::DateColumn, 160);
 
-    // Find bar, above the list: back / forward through the selection history; one field, with
-    // match-case and regex toggles and previous / next arrows inside it; a chip choosing what to
-    // search (or go to a commit by id or revision); a progress bar while commits load.
+    // Find bar, above the list: back / forward through the selection history; a chip choosing whose
+    // commits are listed (a branch, all branches, a tag...); one field, with match-case and regex
+    // toggles and previous / next arrows inside it; a chip choosing what to search (or go to a commit
+    // by id or revision); a progress bar while commits load.
     auto *fbar = new QHBoxLayout;
     fbar->setContentsMargins(2, 2, 2, 0);
     fbar->setSpacing(4);
@@ -221,6 +223,8 @@ void RepoTab::buildUi() {
     m_fwdBtn->setToolTip(tr("Forward (Alt-Right)"));
     fbar->addWidget(m_backBtn);
     fbar->addWidget(m_fwdBtn);
+    m_branchPicker = new BranchPicker;
+    fbar->addWidget(m_branchPicker);
     m_findEdit = new QLineEdit;
     m_findEdit->setObjectName(QStringLiteral("findEdit"));
     m_findEdit->setClearButtonEnabled(true);
@@ -250,12 +254,7 @@ void RepoTab::buildUi() {
     whatBtn->setObjectName(QStringLiteral("findWhatButton"));
     whatBtn->setPopupMode(QToolButton::InstantPopup);
     whatBtn->setToolTip(tr("What to search"));
-    // A rounded "chip" rather than a button.
-    whatBtn->setStyleSheet(QStringLiteral("QToolButton { border: 1px solid palette(mid); border-radius: 9px;"
-                                          " padding: 2px 16px 2px 8px; background: palette(base); }"
-                                          "QToolButton:hover { border-color: palette(highlight); }"
-                                          "QToolButton::menu-indicator { subcontrol-position: right center;"
-                                          " subcontrol-origin: padding; right: 4px; }"));
+    whatBtn->setStyleSheet(chipStyleSheet());   // a rounded "chip" rather than a button
     auto *whatMenu = new QMenu(whatBtn);
     const QList<QAction *> what = m_findWhat->actions();
     whatMenu->addSection(tr("Commits whose text matches, in"));
@@ -525,6 +524,7 @@ void RepoTab::buildUi() {
     connect(m_list, &CommitListView::refContextMenu, this, &RepoTab::refMenu);
     connect(m_backBtn, &QToolButton::clicked, this, [this] { goHistory(-1); });
     connect(m_fwdBtn, &QToolButton::clicked, this, [this] { goHistory(1); });
+    connect(m_branchPicker, &BranchPicker::chosen, this, &RepoTab::chooseBranch);
 
     m_findTimer = new QTimer(this);
     m_findTimer->setSingleShot(true);
@@ -719,10 +719,33 @@ void RepoTab::buildShortcuts() {
 // ---------------------------------------------------------------------------
 // Loading
 
-LogOptions RepoTab::currentOptions(QString *error) {
+LogOptions RepoTab::currentOptions(QString *error, QString *viewRevisions) {
     LogOptions o = RevArgs::parse(m_views.value(m_currentView).args, &m_repo, error);
     if (!m_prefix.isEmpty() && m_currentView <= 1) {
         for (QString &p : o.paths) p = QDir::cleanPath(m_prefix + QLatin1Char('/') + p);
+    }
+    if (viewRevisions) {
+        LogOptions revs;
+        revs.revisions = o.revisions;
+        revs.all = o.all;
+        revs.branchGlobs = o.branchGlobs;
+        revs.tagGlobs = o.tagGlobs;
+        revs.remoteGlobs = o.remoteGlobs;
+        revs.refGlobs = o.refGlobs;
+        *viewRevisions = RevArgs::toArgs(revs).join(QLatin1Char(' '));
+    }
+    // The branch picker's choice replaces the view's revisions; its other limits (paths, authors,
+    // dates...) stay.
+    if (!m_branch.isEmpty()) {
+        o.revisions.clear();
+        o.all = false;
+        o.branchGlobs.clear();
+        o.tagGlobs.clear();
+        o.remoteGlobs.clear();
+        o.refGlobs.clear();
+        if (m_branch == BranchPicker::allSpec()) o.all = true;
+        else if (m_branch == BranchPicker::branchesSpec()) o.branchGlobs << QStringLiteral("*");
+        else o.revisions << m_branch;
     }
     o.showLocalChanges = Settings::instance().showLocalChanges;
     o.showUntracked = Settings::instance().showUntracked;
@@ -731,17 +754,25 @@ LogOptions RepoTab::currentOptions(QString *error) {
 
 void RepoTab::startLoad(bool keepSelection) {
     m_activated = true;
-    QString err;
-    m_opts = currentOptions(&err);
-    if (!err.isEmpty()) emit statusMessage(err, 10000);
     m_refs = m_repo.loadRefs();
+    dropMissingBranch();
+    QString err, viewRevs;
+    m_opts = currentOptions(&err, &viewRevs);
+    if (!err.isEmpty()) emit statusMessage(err, 10000);
+    m_branchPicker->setRefs(m_refs);
+    m_branchPicker->setViewRevisions(viewRevs);
+    m_branchPicker->setChoice(m_branch);
     m_model->clear();
     m_model->setRefs(m_refs, Settings::instance().hideRemotes);
     m_pendingSelect.reset();
     if (keepSelection && m_hasSelection) m_pendingSelect = m_selected;
     m_reloadKeep.reset();
+    // Otherwise the tip of the branch or tag chosen, else HEAD.
+    Oid tip = m_refs.head;
+    for (const RefInfo &r : std::as_const(m_refs.refs))
+        if (r.fullName == m_branch) tip = r.commit;
     if (keepSelection && m_hasSelection) m_reloadKeep = ReloadKeep{diffKey(), diffPlace(), saveFileSelection()};
-    else if (!m_refs.head.isNull()) m_pendingSelect = m_refs.head;
+    else if (!tip.isNull()) m_pendingSelect = tip;
     if (m_revealId) m_pendingSelect = m_revealId;
     m_selectFirstWhenDone = true;
     m_selected = Oid();
@@ -808,8 +839,40 @@ void RepoTab::onLoadFinished(const QString &error) {
 
 void RepoTab::rereadRefs() {
     m_refs = m_repo.loadRefs();
+    if (dropMissingBranch()) return startLoad(false);   // the branch shown was removed
+    m_branchPicker->setRefs(m_refs);
     m_model->setRefs(m_refs, Settings::instance().hideRemotes);
     m_list->viewport()->update();
+}
+
+bool RepoTab::dropMissingBranch() {
+    if (!m_branch.startsWith(QLatin1String("refs/"))) return false;
+    for (const RefInfo &r : std::as_const(m_refs.refs))
+        if (r.fullName == m_branch) return false;
+    QString name = m_branch;
+    for (const char *prefix : {"refs/heads/", "refs/remotes/", "refs/tags/"})
+        if (name.startsWith(QLatin1String(prefix))) name = name.mid(int(qstrlen(prefix)));
+    m_branch.clear();
+    emit statusMessage(tr("%1 no longer exists: the list shows the view's commits again").arg(name), 10000);
+    emit branchChanged();
+    return true;
+}
+
+void RepoTab::chooseBranch(const QString &spec) {
+    m_branchPicker->setChoice(spec);
+    if (spec == m_branch) return;
+    m_branch = spec;
+    emit branchChanged();
+    // Not keeping the selection: it may not be among the new commits, and the tip shows at once.
+    startLoad(false);
+}
+
+void RepoTab::setBranch(const QString &spec) {
+    if (spec == m_branch) return;
+    m_branch = spec;
+    m_branchPicker->setChoice(spec);
+    emit branchChanged();
+    if (m_activated) startLoad(false);
 }
 
 void RepoTab::refreshAfterChange() { startLoad(true); }
@@ -1738,6 +1801,9 @@ void RepoTab::rowMenu(int row, const QPoint &pos) {
 
 void RepoTab::refMenu(int, const RefInfo &ref, const QPoint &pos) {
     QMenu menu(this);
+    menu.addAction(ref.kind == RefInfo::Tag ? tr("Show this tag's commits") : tr("Show this branch's commits"), this,
+                   [this, ref] { chooseBranch(ref.fullName); });
+    menu.addSeparator();
     menu.addAction(tr("Check out this branch"), this, [this, ref] { checkoutBranch(ref); });
     menu.addAction(tr("Rename this branch"), this, [this, ref] { renameBranch(ref); });
     menu.addAction(tr("Remove this branch"), this, [this, ref] { removeBranch(ref); });
@@ -2412,6 +2478,11 @@ void RepoTab::renameBranch(const RefInfo &ref) {
     if (!ok || name.isEmpty() || name == ref.name) return;
     OpResult r = Ops::renameBranch(m_repo, ref.name, name, false);
     if (!r.ok) QMessageBox::warning(this, tr("Error renaming branch"), r.message);
+    if (r.ok && m_branch == ref.fullName) {   // the branch shown: follow it
+        m_branch = QStringLiteral("refs/heads/") + name;
+        m_branchPicker->setChoice(m_branch);
+        emit branchChanged();
+    }
     rereadRefs();
 }
 

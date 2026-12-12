@@ -26,6 +26,7 @@ enum class Glyph {
     Folder,
     ArrowUp,
     ArrowDown,
+    Check,        // the current choice in a list
 };
 
 // Draws `g` into `r` (a square works best) in `color`.

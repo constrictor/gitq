@@ -66,6 +66,12 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   (relative, "3 hours ago", with the exact time in the tooltip; Preferences switch to absolute dates);
   the row under the mouse is highlighted; streaming load; long edges elided with arrows like gitk; local
   uncommitted / staged changes rows.
+- Branch chip at the left of the find bar: whose commits the list shows. The current branch (or the
+  command line's revisions) by default; pick all branches, all refs, or one local branch, remote
+  branch or tag from a list with a filter field (type to filter, Up / Down and Return to pick). The
+  choice replaces only the revisions of the view shown, so its paths, authors and dates still apply;
+  each tab keeps its choice across restarts. A ref label's menu offers *Show this branch's commits*
+  too, and if the branch shown is removed the list goes back to the view's commits.
 - Multi-line commit list (View menu): author and date under the headline, the commit id at the top
   right (shortened when the row is narrow).
 - Range of commits: Shift+click (or drag) in the commit list selects a continuous range of rows and
@@ -167,7 +173,7 @@ src/git/     git layer (no widgets): Repository, RevArgs, LogLoader, DiffEngine,
 src/graph/   GraphLayout: incremental lane assignment with long-edge elision
 src/model/   CommitModel (list + graph), FileListModel
 src/ui/      MainWindow (tabs, menus, panes), RepoTab (one repository's views and commands), WelcomePage,
-             GraphDelegate, DiffView, CommitPane, dialogs, BlameWindow
+             GraphDelegate, BranchPicker, DiffView, CommitPane, dialogs, BlameWindow
 tests/       Qt Test suites; fixtures are built with the git CLI and compared with git's output.
              bench_load / bench_diff are manual benchmarks.
 ```

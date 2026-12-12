@@ -425,6 +425,7 @@ void MainWindow::addTab(RepoTab *t, int index) {
     connect(t, &RepoTab::viewsChanged, this, [this, t] {
         if (t == currentTab()) rebuildViewMenu();
     }, Qt::QueuedConnection);
+    connect(t, &RepoTab::branchChanged, this, &MainWindow::saveSession);
     connect(t, &RepoTab::openRepositoryRequested, this,
             [this](const QString &path, const Oid &commit, const QString &file, int line) {
                 openRepositoryAt(path, commit, file, line);
@@ -531,13 +532,14 @@ void MainWindow::restoreSession() {
     struct Entry {
         QString path, prefix;
         QStringList args;
+        QString branch;
     };
     QList<Entry> entries;
     const int n = q.beginReadArray(kTabsKey);
     for (int i = 0; i < n; ++i) {
         q.setArrayIndex(i);
         entries.append({q.value(QStringLiteral("path")).toString(), q.value(QStringLiteral("prefix")).toString(),
-                        q.value(QStringLiteral("args")).toStringList()});
+                        q.value(QStringLiteral("args")).toStringList(), q.value(QStringLiteral("branch")).toString()});
     }
     q.endArray();
     const int current = q.value(kCurrentKey, 0).toInt();
@@ -547,6 +549,7 @@ void MainWindow::restoreSession() {
     for (int i = 0; i < entries.size(); ++i) {
         try {
             RepoTab *t = openRepository(entries[i].path, entries[i].args, entries[i].prefix, false);
+            t->setBranch(entries[i].branch);   // before the tab is activated: it loads once
             if (i == current) currentTab = t;
         } catch (const GitError &) {
             // The repository is gone: drop the tab.
@@ -569,6 +572,7 @@ void MainWindow::saveSession() const {
             q.setValue(QStringLiteral("args"), m_tabs[i]->args());
             q.setValue(QStringLiteral("prefix"), m_tabs[i]->prefix());
         }
+        if (!m_tabs[i]->branch().isEmpty()) q.setValue(QStringLiteral("branch"), m_tabs[i]->branch());
     }
     q.endArray();
     q.setValue(kCurrentKey, m_tabBar->currentIndex());

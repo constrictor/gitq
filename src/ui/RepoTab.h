@@ -39,6 +39,7 @@ class QTreeView;
 
 namespace gitq {
 
+class BranchPicker;
 class BusyOverlay;
 class Choice;
 class CommitPane;
@@ -85,6 +86,10 @@ public:
     void newView();
     void editView();
     void deleteView();
+    // Whose commits the list shows in place of the view's revisions (the branch picker's choice):
+    // empty for the view's own, HEAD, --branches, --all or a full ref name. Kept across views.
+    QString branch() const { return m_branch; }
+    void setBranch(const QString &spec);
 
     // Re-reads the local changes (index, work tree, HEAD) and updates the local changes rows, their
     // diff and the Commit pane if they changed. Called when the git directory changes, when the
@@ -102,6 +107,7 @@ public:
 signals:
     void statusMessage(const QString &text, int timeout);
     void viewsChanged();
+    void branchChanged();
     void raiseRequested();   // a blame window navigated to a commit of this tab
     // Open the repository at `path` (a submodule's) in a tab and reveal `commit` there (if not null).
     void openRepositoryRequested(const QString &path, const gitq::Oid &commit, const QString &file, int line);
@@ -132,7 +138,13 @@ private:
     void onCommitsLoaded(const CommitPtrList &batch);
     void onLoadFinished(const QString &error);
     void refreshAfterChange();
-    LogOptions currentOptions(QString *error);
+    // The options of the view shown with the branch picker's choice applied; `viewRevisions` gets
+    // the view's own revisions as text.
+    LogOptions currentOptions(QString *error, QString *viewRevisions = nullptr);
+    // The user picked `spec` in the branch picker (or a ref label's menu): list its commits.
+    void chooseBranch(const QString &spec);
+    // The ref the branch picker chose is gone: back to the view's revisions (and say so).
+    bool dropMissingBranch();
 
     // selection & display
     void onCurrentRowChanged(int row);
@@ -272,6 +284,7 @@ private:
     RefSet m_refs;
     QList<ViewDef> m_views;
     int m_currentView = 0;
+    QString m_branch;   // see branch()
     LogOptions m_opts;
     QElapsedTimer m_loadTimer;
 
@@ -284,6 +297,7 @@ private:
     // Pane contents other than this widget; owned by this tab but parented to the window's panes.
     QPointer<QWidget> m_diffPane, m_filesPane;
     QToolButton *m_backBtn, *m_fwdBtn;
+    BranchPicker *m_branchPicker;
     QProgressBar *m_progress;
     QLineEdit *m_findEdit;
     QAction *m_findUp, *m_findDown, *m_findCase, *m_findRegex;

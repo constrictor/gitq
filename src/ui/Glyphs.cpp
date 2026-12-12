@@ -120,6 +120,9 @@ void drawGlyph(QPainter *p, Glyph g, const QRectF &box, const QColor &color) {
         p->drawLine(P(0.5, 0.15), P(0.5, 0.85));
         p->drawPolyline(QPolygonF{P(0.22, 0.57), P(0.5, 0.85), P(0.78, 0.57)});
         break;
+    case Glyph::Check:
+        p->drawPolyline(QPolygonF{P(0.16, 0.54), P(0.4, 0.78), P(0.86, 0.26)});
+        break;
     }
     p->restore();
 }

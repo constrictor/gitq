@@ -3,6 +3,7 @@
 #include "TestRepo.h"
 #include "model/CommitModel.h"
 #include "model/FileListModel.h"
+#include "ui/BranchPicker.h"
 #include "ui/BusyOverlay.h"
 #include "ui/Choice.h"
 #include "ui/CommitListView.h"
@@ -29,7 +30,10 @@
 #include <QLineEdit>
 #include <QListView>
 #include <QListWidget>
+#include <QMenu>
+#include <QStatusBar>
 #include <QTabBar>
+#include <QTimer>
 #include <QToolButton>
 #include <QRadioButton>
 #include <QScopeGuard>
@@ -1654,6 +1658,153 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(model(&w)->rowCount() > 0, 10000);
         QTest::qWait(200);
         QCOMPARE(model(&w)->rowCount(), 2);
+    }
+
+    void branchPicker() {
+        QSettings().remove(QStringLiteral("session"));
+        test::TestRepo r;
+        r.commit("Initial commit", {{"README", "hello\n"}});
+        r.git({"tag", "v0.1"});
+        r.git({"checkout", "-q", "-b", "feature"});
+        r.commit("Add feature", {{"feature.c", "feature\n"}});
+        r.git({"checkout", "-q", "master"});
+        r.commit("Fix main", {{"README", "hello world\n"}});
+        r.git({"update-ref", "refs/remotes/origin/main", r.rev("feature")});
+        r.write("README", "edited\n");   // a local changes row, while HEAD is in the view
+
+        auto *w = new MainWindow(r.path(), {});
+        auto closeWindow = qScopeGuard([&] { delete w; });
+        w->resize(1200, 900);
+        w->show();
+        waitLoaded(w);
+        QCOMPARE(model(w)->rowCount(), 3);
+        auto *picker = child<BranchPicker>(w, "branchPicker");
+        auto *list = child<QListWidget>(w, "branchList");
+        auto *filter = child<QLineEdit>(w, "branchFilter");
+        QCOMPARE(picker->text(), QStringLiteral("master"));
+        // The chip sits at the left of the find bar.
+        QVERIFY(picker->mapTo(w, QPoint()).x() < child<QLineEdit>(w, "findEdit")->mapTo(w, QPoint()).x());
+        auto shown = [&] {
+            QStringList out;
+            for (int i = 0; i < list->count(); ++i)
+                if (!list->isRowHidden(i)) out << list->item(i)->text();
+            return out;
+        };
+        auto open = [&] {
+            QTest::mouseClick(picker, Qt::LeftButton);
+            QTRY_VERIFY(picker->isPopupVisible());
+        };
+
+        // Fixed choices, then local branches, remote branches and tags; the current choice highlighted.
+        open();
+        QCOMPARE(shown(), (QStringList{"Current branch (master)", "All branches", "All refs", "Local branches", "feature",
+                                       "master", "Remote branches", "origin/main", "Tags", "v0.1"}));
+        QCOMPARE(list->currentItem()->text(), QStringLiteral("Current branch (master)"));
+        shot(child<QFrame>(w, "branchPopup"), QStringLiteral("23-branch-picker"));
+
+        // Typing filters, Return takes the first match.
+        QTest::keyClicks(filter, QStringLiteral("FEAT"));
+        QCOMPARE(shown(), (QStringList{"Local branches", "feature"}));
+        QTest::keyClick(filter, Qt::Key_Return);
+        QVERIFY(!picker->isPopupVisible());
+        QCOMPARE(w->currentTab()->branch(), QStringLiteral("refs/heads/feature"));
+        QCOMPARE(picker->text(), QStringLiteral("feature"));
+        QTRY_COMPARE(selectedId(w), r.rev("feature"));   // the branch's tip
+        QCOMPARE(model(w)->rowCount(), 2);                // no local changes row: HEAD isn't shown
+        QCOMPARE(model(w)->commitAt(0)->subject, QStringLiteral("Add feature"));
+
+        // A tag.
+        open();
+        QCOMPARE(filter->text(), QString());   // a fresh filter each time
+        QCOMPARE(list->currentItem()->text(), QStringLiteral("feature"));
+        QTest::keyClicks(filter, QStringLiteral("v0"));
+        QCOMPARE(shown(), (QStringList{"Tags", "v0.1"}));
+        QTest::keyClick(filter, Qt::Key_Enter);
+        QTRY_COMPARE(selectedId(w), r.rev("v0.1"));
+        QCOMPARE(model(w)->rowCount(), 1);
+        QCOMPARE(picker->text(), QStringLiteral("v0.1"));
+
+        // Up and Down skip the group headings; Escape closes without a change.
+        open();
+        QCOMPARE(list->currentItem()->text(), QStringLiteral("v0.1"));
+        QTest::keyClick(filter, Qt::Key_Up);
+        QCOMPARE(list->currentItem()->text(), QStringLiteral("origin/main"));
+        QTest::keyClick(filter, Qt::Key_Up);
+        QCOMPARE(list->currentItem()->text(), QStringLiteral("master"));
+        QTest::keyClick(filter, Qt::Key_Down);
+        QCOMPARE(list->currentItem()->text(), QStringLiteral("origin/main"));
+        QTest::keyClick(filter, Qt::Key_Escape);
+        QVERIFY(!picker->isPopupVisible());
+        QCOMPARE(w->currentTab()->branch(), QStringLiteral("refs/tags/v0.1"));
+
+        // A click on an entry: all branches (master among them, so the local changes row is back).
+        open();
+        QListWidgetItem *all = list->findItems(QStringLiteral("All branches"), Qt::MatchExactly).value(0);
+        QVERIFY(all);
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(all).center());
+        QVERIFY(!picker->isPopupVisible());
+        QTRY_COMPARE(model(w)->rowCount(), 4);
+        QCOMPARE(picker->text(), QStringLiteral("All branches"));
+
+        // A ref label's menu shows that branch.
+        RefInfo feature;
+        feature.kind = RefInfo::LocalBranch;
+        feature.fullName = QStringLiteral("refs/heads/feature");
+        feature.name = QStringLiteral("feature");
+        QTimer::singleShot(100, this, [] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            if (!menu) return;
+            for (QAction *a : menu->actions())
+                if (a->text() == QStringLiteral("Show this branch's commits")) menu->setActiveAction(a);
+            QTest::keyClick(menu, Qt::Key_Return);
+        });
+        emit child<CommitListView>(w, "commitList")->refContextMenu(0, feature, w->mapToGlobal(QPoint(200, 200)));
+        QCOMPARE(w->currentTab()->branch(), QStringLiteral("refs/heads/feature"));
+        QTRY_COMPARE(selectedId(w), r.rev("feature"));
+        QCOMPARE(model(w)->rowCount(), 2);
+
+        // The choice is part of the session.
+        w->close();
+        delete w;
+        w = new MainWindow;
+        w->restoreSession();
+        w->resize(1200, 900);
+        w->show();
+        QCOMPARE(w->tabCount(), 1);
+        QCOMPARE(w->currentTab()->branch(), QStringLiteral("refs/heads/feature"));
+        waitLoaded(w);
+        QCOMPARE(model(w)->rowCount(), 2);
+        QCOMPARE(child<BranchPicker>(w, "branchPicker")->text(), QStringLiteral("feature"));
+
+        // The branch shown is removed: the list goes back to the view's commits.
+        r.git({"branch", "-q", "-D", "feature"});
+        w->currentTab()->startLoad(true);
+        QCOMPARE(w->currentTab()->branch(), QString());
+        QVERIFY(w->statusBar()->currentMessage().contains(QStringLiteral("feature no longer exists")));
+        QTRY_COMPARE(model(w)->rowCount(), 3);
+        QCOMPARE(child<BranchPicker>(w, "branchPicker")->text(), QStringLiteral("master"));
+        w->close();
+        delete w;
+        w = nullptr;
+
+        // With revisions of the view's own, they are the first choice; "Current branch" is HEAD.
+        w = new MainWindow(r.path(), {QStringLiteral("--all")});
+        w->resize(1200, 900);
+        w->show();
+        waitLoaded(w);
+        picker = child<BranchPicker>(w, "branchPicker");
+        list = child<QListWidget>(w, "branchList");
+        filter = child<QLineEdit>(w, "branchFilter");
+        QCOMPARE(picker->text(), QStringLiteral("--all"));
+        QCOMPARE(model(w)->rowCount(), 4);   // origin/main keeps "Add feature"
+        open();
+        QCOMPARE(list->item(0)->text(), QStringLiteral("The view's revisions: --all"));
+        QCOMPARE(list->currentItem(), list->item(0));
+        QTest::keyClicks(filter, QStringLiteral("current"));
+        QTest::keyClick(filter, Qt::Key_Return);
+        QCOMPARE(w->currentTab()->branch(), QStringLiteral("HEAD"));
+        QTRY_COMPARE(model(w)->rowCount(), 3);
+        QSettings().remove(QStringLiteral("session"));
     }
 
     void dockablePanes() {
