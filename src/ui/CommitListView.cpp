@@ -97,7 +97,11 @@ bool CommitListView::viewportEvent(QEvent *e) {
             }
             case RefInfo::RemoteBranch: tip = tr("Remote branch %1").arg(ref.name); break;
             case RefInfo::Tag: tip = tr("Tag %1").arg(ref.name); break;
-            case RefInfo::Other: tip = ref.fullName; break;
+            case RefInfo::Other:
+                // No full name: the label of a commit added to the list from the reflog.
+                tip = ref.fullName.isEmpty() ? tr("Reflog entry %1, added to the list from the reflog").arg(ref.name)
+                                             : ref.fullName;
+                break;
             }
             QToolTip::showText(he->globalPos(), tip, viewport());
             return true;

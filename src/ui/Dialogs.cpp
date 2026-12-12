@@ -186,6 +186,7 @@ QString keyBindingsText() {
         "F5\t\tUpdate\n"
         "Shift-F5\tReload\n"
         "F2\t\tList references\n"
+        "F3\t\tReflog (lost commits)\n"
         "F4\t\tEdit view\n"
         "Shift-F4\tNew view\n");
 }

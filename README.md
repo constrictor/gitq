@@ -125,7 +125,7 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
 - Context menus: diff this ↔ selected / marked, make patch, create tag, copy commit reference,
   write commit to file, create branch, cherry-pick, revert, reset (soft/mixed/hard), mark / return to
   mark / find common descendant / compare with marked; branch label menu (checkout, rename, remove,
-  copy); file menu (highlight this too/only, external diff, blame parent/this commit, copy path);
+  copy, show the branch's reflog); file menu (highlight this too/only, external diff, blame parent/this commit, copy path);
   diff menu (show origin of this line, blame this line).
 - Preferences (general, colours, fonts), List references (F2), gitk key bindings (Help ▸ Key bindings).
 
@@ -151,6 +151,28 @@ Beyond gitk, gitq prepares and makes commits (details in [docs/COMMIT_PREPARATIO
 - The local changes refresh on their own after git changes the repository and when gitq becomes the
   active application.
 
+## Reflog and lost commits
+
+File ▸ Reflog (F3), or *Show this branch's reflog* in a branch label's menu, opens the reflog of
+HEAD or of a branch: where it pointed before, newest first (`HEAD@{0}`, `HEAD@{1}`, ...), and what
+moved it (`commit (amend): ...`, `reset: moving to HEAD~2`, `rebase (finish): ...`). The ref is
+chosen at the top; the remote branches' reflogs (updated by fetches) are there too. A commit that no
+branch, tag or remote branch contains any more, such as one lost to a reset, an amend or a rebase,
+is marked *(lost)*, and *Only lost commits* lists just those.
+
+- *Show in list* (or a double click) selects the commit in the commit list. A commit the view
+  doesn't contain is added to the list with a label naming its entry (`HEAD@{2}`), so the graph
+  shows where it forked off. The label's menu creates a branch there or takes the commit out of the
+  list again; choosing another view or branch drops it too.
+- *Diff with current* shows the diff from the commit to the one the ref points to now: what an
+  amend or a reset changed.
+- *Create branch...* keeps a lost commit. The context menu can also reset the current branch to it,
+  check it out or copy its id.
+
+git keeps a lost commit while the reflog lists it (unreachable entries expire after 30 days by
+default), then deletes it. The window follows the repository: after a branch is created the commit
+is no longer marked lost.
+
 ## Differences from gitk
 
 - Blame opens a built-in blame window instead of launching `git gui blame`.
@@ -168,12 +190,12 @@ Beyond gitk, gitq prepares and makes commits (details in [docs/COMMIT_PREPARATIO
 
 ```
 src/git/     git layer (no widgets): Repository, RevArgs, LogLoader, DiffEngine, Ops, Search,
-             Blame, NearbyRefs (libgit2); GitCli (runs git), Staging (stage / unstage / discard
+             Blame, NearbyRefs, Reflog (libgit2); GitCli (runs git), Staging (stage / unstage / discard
              files and hunks, commit)
 src/graph/   GraphLayout: incremental lane assignment with long-edge elision
 src/model/   CommitModel (list + graph), FileListModel
 src/ui/      MainWindow (tabs, menus, panes), RepoTab (one repository's views and commands), WelcomePage,
-             GraphDelegate, BranchPicker, DiffView, CommitPane, dialogs, BlameWindow
+             GraphDelegate, BranchPicker, DiffView, CommitPane, dialogs, BlameWindow, ReflogWindow
 tests/       Qt Test suites; fixtures are built with the git CLI and compared with git's output.
              bench_load / bench_diff are manual benchmarks.
 ```

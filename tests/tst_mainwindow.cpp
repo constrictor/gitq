@@ -12,6 +12,7 @@
 #include "ui/FileListDelegate.h"
 #include "ui/MainWindow.h"
 #include "ui/PrefsDialog.h"
+#include "ui/ReflogWindow.h"
 #include "ui/RepoTab.h"
 #include "ui/ViewDialog.h"
 
@@ -41,6 +42,7 @@
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QTreeView>
+#include <QTreeWidget>
 
 #include <DockManager.h>
 #include <DockWidget.h>
@@ -1394,6 +1396,105 @@ private slots:
         QVERIFY(!diffText(&w).contains(QStringLiteral("Combined diff")));
         QCOMPARE(list->selectionModel()->selectedRows().size(), 1);
         shot(&w, "commit-range");
+    }
+
+    void reflogLostCommits() {
+        test::TestRepo r;
+        r.commit("Base", {{"f", "1\n"}});
+        r.commit("Keep", {{"f", "2\n"}});
+        const QString lostId = r.commit("Lost work", {{"f", "3\n"}});
+        r.git({"reset", "-q", "--hard", "HEAD~1"});
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        QCOMPARE(model(&w)->rowCount(), 2);
+
+        // File > Reflog (F3): HEAD's reflog, the commit reset away marked lost.
+        QAction *action = nullptr;
+        for (QAction *a : w.findChildren<QAction *>())
+            if (a->text().contains(QStringLiteral("Reflo"))) action = a;
+        QVERIFY(action);
+        QCOMPARE(action->shortcut(), QKeySequence(Qt::Key_F3));
+        action->trigger();
+        auto *win = w.findChild<ReflogWindow *>(QStringLiteral("reflogWindow"));
+        QVERIFY(win);
+        QVERIFY(win->isVisible());
+        auto *table = child<QTreeWidget>(win, "reflogTable");
+        QTRY_COMPARE(table->topLevelItemCount(), 4);
+        QCOMPARE(table->topLevelItem(0)->text(0), QStringLiteral("HEAD@{0}"));
+        QCOMPARE(table->topLevelItem(0)->text(2), QStringLiteral("reset: moving to HEAD~1"));
+        QCOMPARE(table->topLevelItem(1)->text(1), lostId.left(10) + QStringLiteral("  (lost)"));
+        QCOMPARE(table->topLevelItem(1)->text(3), QStringLiteral("Lost work"));
+        QCOMPARE(table->topLevelItem(3)->text(2), QStringLiteral("commit (initial): Base"));
+        QVERIFY(child<QLabel>(win, "reflogSummary")->text().contains(QStringLiteral("4 entries, 1 with a lost commit")));
+        QCOMPARE(child<QComboBox>(win, "reflogRef")->currentText(), QStringLiteral("HEAD"));
+        // HEAD@{0} is where HEAD is: nothing to diff.
+        QVERIFY(!child<QPushButton>(win, "reflogDiff")->isEnabled());
+
+        // Only the lost ones.
+        child<QCheckBox>(win, "reflogOnlyLost")->setChecked(true);
+        QCOMPARE(table->topLevelItemCount(), 1);
+        QCOMPARE(table->currentItem()->text(3), QStringLiteral("Lost work"));
+        shot(win, QStringLiteral("reflog"));
+
+        // Shown in the list: the commit list gets it, labelled with its entry, and selects it.
+        QTest::mouseClick(child<QPushButton>(win, "reflogShow"), Qt::LeftButton);
+        QTRY_COMPARE(selectedId(&w), lostId);
+        QCOMPARE(model(&w)->rowCount(), 3);
+        const QList<RefInfo> labels = model(&w)->refsFor(Oid::fromHex(lostId));
+        QCOMPARE(labels.size(), 1);
+        QCOMPARE(labels[0].name, QStringLiteral("HEAD@{1}"));
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("Lost work")));
+        shot(&w, QStringLiteral("reflog-in-list"));
+
+        // All entries again, the lost one still selected; diffed with where HEAD is now.
+        child<QCheckBox>(win, "reflogOnlyLost")->setChecked(false);
+        QTRY_COMPARE(table->topLevelItemCount(), 4);
+        QCOMPARE(table->currentItem()->text(0), QStringLiteral("HEAD@{1}"));
+        QVERIFY(child<QPushButton>(win, "reflogDiff")->isEnabled());
+        QTest::mouseClick(child<QPushButton>(win, "reflogDiff"), Qt::LeftButton);
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("Diff from HEAD@{1}")));
+        QTRY_COMPARE(diffFiles(&w), QStringList({"f"}));
+        QVERIFY(diffText(&w).contains(QStringLiteral("-3")));
+        QVERIFY(diffText(&w).contains(QStringLiteral("+2")));
+
+        // A branch keeps it: no longer lost; the window follows the refs.
+        r.git({"branch", "-q", "saved", lostId});
+        w.currentTab()->rereadRefs();
+        QTRY_VERIFY(child<QLabel>(win, "reflogSummary")->text().contains(QStringLiteral("every commit listed")));
+        QCOMPARE(table->topLevelItem(1)->text(1), lostId.left(10));
+
+        // The label's menu takes the commit out of the list again.
+        auto pick = [this](const QString &text) {
+            QTimer::singleShot(100, this, [text] {
+                auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+                if (!menu) return;
+                for (QAction *a : menu->actions())
+                    if (a->text() == text) menu->setActiveAction(a);
+                QTest::keyClick(menu, Qt::Key_Return);
+            });
+        };
+        pick(QStringLiteral("Remove from the list"));
+        emit child<CommitListView>(&w, "commitList")->refContextMenu(0, labels[0], w.mapToGlobal(QPoint(200, 200)));
+        QTRY_COMPARE(model(&w)->rowCount(), 2);
+        const QList<RefInfo> after = model(&w)->refsFor(Oid::fromHex(lostId));   // the branch "saved" only
+        QCOMPARE(after.size(), 1);
+        QCOMPARE(after[0].name, QStringLiteral("saved"));
+
+        // A branch label's menu shows that branch's reflog.
+        RefInfo master;
+        master.kind = RefInfo::LocalBranch;
+        master.fullName = QStringLiteral("refs/heads/master");
+        master.name = QStringLiteral("master");
+        pick(QStringLiteral("Show this branch's reflog"));
+        emit child<CommitListView>(&w, "commitList")->refContextMenu(0, master, w.mapToGlobal(QPoint(200, 200)));
+        QCOMPARE(win->ref(), QStringLiteral("refs/heads/master"));
+        QTRY_COMPARE(child<QComboBox>(win, "reflogRef")->currentText(), QStringLiteral("master"));
+        QTRY_COMPARE(table->topLevelItemCount(), 4);
+        QCOMPARE(table->topLevelItem(0)->text(0), QStringLiteral("master@{0}"));
+        QCOMPARE(child<QComboBox>(win, "reflogRef")->count(), 3);   // HEAD, master, saved
+        w.close();
     }
 
     void onlySelectedFilesHidesMessage() {

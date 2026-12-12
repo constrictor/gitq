@@ -158,6 +158,9 @@ void MainWindow::buildMenus() {
     });
     m_tabActions << file->addAction(tr("Reread re&ferences"), this, onTab(&RepoTab::rereadRefs));
     m_tabActions << file->addAction(tr("&List references"), QKeySequence(Qt::Key_F2), this, onTab(&RepoTab::showRefsDialog));
+    m_tabActions << file->addAction(tr("Reflo&g (lost commits)..."), QKeySequence(Qt::Key_F3), this, [this] {
+        if (RepoTab *t = currentTab()) t->showReflog();
+    });
     file->addSeparator();
     m_tabActions << file->addAction(tr("Start git &gui"), this, onTab(&RepoTab::startGitGui));
     file->addSeparator();

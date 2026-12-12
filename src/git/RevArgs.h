@@ -41,7 +41,11 @@ struct LogOptions {
 
     QStringList paths;
 
-    // Not a rev-list option: prepend pseudo commits for local changes when HEAD is in the view.
+    // Not rev-list options:
+    // Commits shown in addition to the revisions (and to HEAD when no revision is given), e.g. lost
+    // commits from the reflog. Not saved with views.
+    QList<Oid> extraTips;
+    // Prepend pseudo commits for local changes when HEAD is in the view.
     bool showLocalChanges = false;
     bool showUntracked = false;   // untracked files make the local changes row appear
 

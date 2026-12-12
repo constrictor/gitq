@@ -274,6 +274,7 @@ ResolvedRevs RevArgs::resolve(const Repository &repo, const LogOptions &o, QStri
         Oid head = repo.resolveCommit(QStringLiteral("HEAD"));
         add(head, false);
     }
+    for (const Oid &id : o.extraTips) add(id, false);
     return r;
 }
 

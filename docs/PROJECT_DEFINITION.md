@@ -35,7 +35,8 @@ gitq fills the gap with a fast, focused history browser that:
 3. **Search.** Find commits by text in any field, by touched paths, by added/removed strings and by
    changed lines matching a pattern; search within diffs.
 4. **Everyday operations.** Create branches and tags, check out, cherry-pick, revert, reset, write
-   patches, and compare arbitrary commits, all from context menus.
+   patches, and compare arbitrary commits, all from context menus; find and recover commits lost
+   to a reset, an amend or a rebase through the reflog.
 5. **Commit preparation.** Stage, unstage and discard whole files or single hunks, delete new
    files, and commit (or amend) the staged changes with a message written while reviewing them,
    without leaving the history view.
@@ -133,11 +134,18 @@ and scrolling the diff leaves the selection alone.
 - Commit context menu: diff against selected/marked commit, make patch, create tag, create branch,
   copy commit reference, write commit to file, cherry-pick, revert, reset (soft/mixed/hard),
   mark/return to mark/compare with mark, find common descendant.
-- Branch label menu: checkout, rename, remove, copy name.
+- Branch label menu: checkout, rename, remove, copy name, show the branch's reflog.
 - File menu: highlight commits touching the file, external diff, blame at the parent or at this
   commit, copy path.
 - Diff menu: show the origin of a line, blame a line.
 - Built-in blame window.
+- Reflog window (File ▸ Reflog, F3): the reflog of HEAD, a local branch or a remote branch, newest
+  first, with each entry's selector (`HEAD@{n}`), commit, reflog message, subject and date. Entries
+  whose commit no branch, tag or remote branch (nor HEAD) contains are marked lost and can be listed
+  alone. An entry's commit can be selected in the commit list (a commit outside the view is added
+  to it as an extra tip, labelled with its entry, until another view or branch is chosen), diffed
+  against the ref's current commit, kept with a new branch, reset to or checked out. The window
+  re-reads the reflog when the refs change.
 
 ### 6.7 Commit preparation
 
@@ -182,11 +190,12 @@ Specified in detail in [COMMIT_PREPARATION.md](COMMIT_PREPARATION.md).
 
 ```
 src/git/     git layer, no widgets: repository access, revision-argument parsing, streaming log
-             loader, diff engine, operations, search, blame, nearby-reference computation (libgit2);
+             loader, diff engine, operations, search, blame, nearby-reference computation, reflogs
+             (libgit2);
              the git program runner and commit preparation (staging, discarding, committing)
 src/graph/   incremental graph lane layout with long-edge elision
 src/model/   Qt item models for the commit list (with graph) and the file list
-src/ui/      main window, panes, delegates, diff view, commit pane, dialogs, blame window
+src/ui/      main window, panes, delegates, diff view, commit pane, dialogs, blame and reflog windows
 tests/       Qt Test suites; fixtures are created with the git CLI and results compared with git
 ```
 

@@ -47,6 +47,7 @@ class FileListDelegate;
 class CommitListView;
 class CommitModel;
 class GraphDelegate;
+class ReflogWindow;
 
 class RepoTab : public QWidget {
     Q_OBJECT
@@ -79,6 +80,9 @@ public:
     void startLoad(bool keepSelection);
     void rereadRefs();
     void showRefsDialog();
+    // The reflog window, showing the reflog of `ref` (a full ref name, or HEAD).
+    void showReflog(const QString &ref = QStringLiteral("HEAD"));
+    ReflogWindow *reflogWindow() const;
     void startGitGui();
     const QList<ViewDef> &views() const { return m_views; }
     int currentView() const { return m_currentView; }
@@ -145,6 +149,11 @@ private:
     void chooseBranch(const QString &spec);
     // The ref the branch picker chose is gone: back to the view's revisions (and say so).
     bool dropMissingBranch();
+    // The refs the commit list labels: the repository's, and a label for each extra tip.
+    RefSet modelRefs() const;
+    // A commit from the reflog: selected in the list, which first gets it as an extra tip (labelled
+    // `label`) if the view doesn't contain it.
+    void showFromReflog(const Oid &id, const QString &label);
 
     // selection & display
     void onCurrentRowChanged(int row);
@@ -285,6 +294,14 @@ private:
     QList<ViewDef> m_views;
     int m_currentView = 0;
     QString m_branch;   // see branch()
+    // Commits the list shows besides the view's (lost commits from the reflog), with the label
+    // shown on each ("HEAD@{2}"); until another view or branch is chosen.
+    struct ExtraTip {
+        Oid id;
+        QString label;
+    };
+    QList<ExtraTip> m_extraTips;
+    QPointer<ReflogWindow> m_reflogWindow;
     LogOptions m_opts;
     QElapsedTimer m_loadTimer;
 

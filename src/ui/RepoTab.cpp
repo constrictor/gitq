@@ -14,6 +14,7 @@
 #include "ui/FileListDelegate.h"
 #include "ui/Glyphs.h"
 #include "ui/GraphDelegate.h"
+#include "ui/ReflogWindow.h"
 #include "ui/ViewDialog.h"
 
 #include <QAction>
@@ -747,6 +748,7 @@ LogOptions RepoTab::currentOptions(QString *error, QString *viewRevisions) {
         else if (m_branch == BranchPicker::branchesSpec()) o.branchGlobs << QStringLiteral("*");
         else o.revisions << m_branch;
     }
+    for (const ExtraTip &t : std::as_const(m_extraTips)) o.extraTips << t.id;
     o.showLocalChanges = Settings::instance().showLocalChanges;
     o.showUntracked = Settings::instance().showUntracked;
     return o;
@@ -763,7 +765,8 @@ void RepoTab::startLoad(bool keepSelection) {
     m_branchPicker->setViewRevisions(viewRevs);
     m_branchPicker->setChoice(m_branch);
     m_model->clear();
-    m_model->setRefs(m_refs, Settings::instance().hideRemotes);
+    m_model->setRefs(modelRefs(), Settings::instance().hideRemotes);
+    if (m_reflogWindow) m_reflogWindow->refresh(m_refs);
     m_pendingSelect.reset();
     if (keepSelection && m_hasSelection) m_pendingSelect = m_selected;
     m_reloadKeep.reset();
@@ -841,8 +844,23 @@ void RepoTab::rereadRefs() {
     m_refs = m_repo.loadRefs();
     if (dropMissingBranch()) return startLoad(false);   // the branch shown was removed
     m_branchPicker->setRefs(m_refs);
-    m_model->setRefs(m_refs, Settings::instance().hideRemotes);
+    m_model->setRefs(modelRefs(), Settings::instance().hideRemotes);
     m_list->viewport()->update();
+    if (m_reflogWindow) m_reflogWindow->refresh(m_refs);
+}
+
+RefSet RepoTab::modelRefs() const {
+    RefSet set = m_refs;
+    for (const ExtraTip &t : m_extraTips) {
+        // A label of its own (no full name: not a ref).
+        RefInfo r;
+        r.kind = RefInfo::Other;
+        r.name = t.label;
+        r.target = r.commit = t.id;
+        set.refs.append(r);
+        set.byCommit.insert(t.id, int(set.refs.size() - 1));
+    }
+    return set;
 }
 
 bool RepoTab::dropMissingBranch() {
@@ -862,6 +880,7 @@ void RepoTab::chooseBranch(const QString &spec) {
     m_branchPicker->setChoice(spec);
     if (spec == m_branch) return;
     m_branch = spec;
+    m_extraTips.clear();
     emit branchChanged();
     // Not keeping the selection: it may not be among the new commits, and the tip shows at once.
     startLoad(false);
@@ -870,6 +889,7 @@ void RepoTab::chooseBranch(const QString &spec) {
 void RepoTab::setBranch(const QString &spec) {
     if (spec == m_branch) return;
     m_branch = spec;
+    m_extraTips.clear();
     m_branchPicker->setChoice(spec);
     emit branchChanged();
     if (m_activated) startLoad(false);
@@ -1695,6 +1715,7 @@ void RepoTab::findNext(int dir) {
 void RepoTab::showView(int index) {
     if (index < 0 || index >= m_views.size()) return;
     m_currentView = index;
+    m_extraTips.clear();
     emit viewsChanged();
     startLoad(true);
 }
@@ -1707,6 +1728,7 @@ void RepoTab::newView() {
     if (rc == QDialog::Rejected) return;
     m_views.append(dlg.view());
     m_currentView = int(m_views.size()) - 1;
+    m_extraTips.clear();
     Settings::instance().views.clear();
     for (const ViewDef &d : m_views.mid(1))
         if (d.remember) Settings::instance().views << d;
@@ -1736,6 +1758,7 @@ void RepoTab::deleteView() {
     if (m_currentView <= 0) return;
     m_views.removeAt(m_currentView);
     m_currentView = 0;
+    m_extraTips.clear();
     Settings::instance().views.clear();
     for (const ViewDef &d : m_views.mid(1))
         if (d.remember) Settings::instance().views << d;
@@ -1801,8 +1824,24 @@ void RepoTab::rowMenu(int row, const QPoint &pos) {
 
 void RepoTab::refMenu(int, const RefInfo &ref, const QPoint &pos) {
     QMenu menu(this);
+    if (ref.fullName.isEmpty()) {
+        // The label of a commit added to the list from the reflog.
+        menu.addAction(tr("Create new branch"), this, [this, ref] { createBranch(ref.commit); });
+        menu.addAction(tr("Remove from the list"), this, [this, ref] {
+            m_extraTips.removeIf([&](const ExtraTip &t) { return t.id == ref.commit; });
+            startLoad(true);
+        });
+        menu.addAction(tr("Copy commit ID"), this, [ref] { QApplication::clipboard()->setText(ref.commit.hex()); });
+        menu.exec(pos);
+        return;
+    }
     menu.addAction(ref.kind == RefInfo::Tag ? tr("Show this tag's commits") : tr("Show this branch's commits"), this,
                    [this, ref] { chooseBranch(ref.fullName); });
+    if (ref.kind != RefInfo::Tag) {
+        QAction *a = menu.addAction(tr("Show this branch's reflog"), this, [this, ref] { showReflog(ref.fullName); });
+        a->setEnabled(git_reference_has_log(m_repo.raw(), ref.fullName.toUtf8().constData()) == 1);
+        git_error_clear();
+    }
     menu.addSeparator();
     menu.addAction(tr("Check out this branch"), this, [this, ref] { checkoutBranch(ref); });
     menu.addAction(tr("Rename this branch"), this, [this, ref] { renameBranch(ref); });
@@ -2626,6 +2665,44 @@ void RepoTab::showLineOrigin(const DiffLineInfo &info) {
     }
 }
 
+void RepoTab::showReflog(const QString &ref) {
+    if (!m_reflogWindow) {
+        m_reflogWindow = new ReflogWindow(m_repoPath, m_refs, this);
+        connect(m_reflogWindow, &ReflogWindow::showCommitRequested, this, [this](const Oid &id, const QString &label) {
+            showFromReflog(id, label);
+            emit raiseRequested();
+        });
+        connect(m_reflogWindow, &ReflogWindow::diffRequested, this,
+                [this](const Oid &from, const Oid &to, const QString &header) {
+                    showRangeDiff(from, to, header);
+                    emit raiseRequested();
+                });
+        connect(m_reflogWindow, &ReflogWindow::createBranchRequested, this, &RepoTab::createBranch);
+        connect(m_reflogWindow, &ReflogWindow::resetRequested, this, &RepoTab::resetHere);
+        connect(m_reflogWindow, &ReflogWindow::checkoutRequested, this,
+                [this](const Oid &id) { reportOp(Ops::checkoutCommit(m_repo, id), tr("Checkout")); });
+    }
+    m_reflogWindow->showRef(ref);
+    m_reflogWindow->show();
+    m_reflogWindow->raise();
+    m_reflogWindow->activateWindow();
+}
+
+ReflogWindow *RepoTab::reflogWindow() const { return m_reflogWindow; }
+
+void RepoTab::showFromReflog(const Oid &id, const QString &label) {
+    if (m_model->rowOf(id) >= 0) {
+        revealCommit(id);
+        return;
+    }
+    // Not in the view (a lost commit, or one of another branch): the list shows it too.
+    bool known = false;
+    for (const ExtraTip &t : std::as_const(m_extraTips)) known |= t.id == id;
+    if (!known) m_extraTips.append({id, label});
+    m_revealId = id;
+    startLoad(false);
+}
+
 void RepoTab::showRefsDialog() {
     auto *dlg = new RefsDialog(m_refs.refs, this);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
@@ -2642,7 +2719,7 @@ void RepoTab::applySettings() {
     if (m_commitPane) m_commitPane->applyFonts();
     m_model->setDateFormat(st.dateFormat);
     m_model->setRelativeDates(st.relativeDates);
-    m_model->setRefs(m_refs, st.hideRemotes);
+    m_model->setRefs(modelRefs(), st.hideRemotes);
     QPalette pal = m_list->palette();
     pal.setColor(QPalette::Base, st.bgColor);
     pal.setColor(QPalette::Text, st.fgColor);
