@@ -508,6 +508,9 @@ void RepoTab::buildUi() {
     m_files->setContextMenuPolicy(Qt::CustomContextMenu);
     rl->addWidget(m_files, 1);
     m_filesBusy = new BusyOverlay(m_files);   // while staging operations run
+    m_filesBusy->setObjectName(QStringLiteral("filesBusy"));
+    m_diffBusy = new BusyOverlay(m_diff);
+    m_diffBusy->setObjectName(QStringLiteral("diffBusy"));
 
     // --- commit pane
     m_commitPane = new CommitPane(&m_repo);
@@ -2082,6 +2085,7 @@ void RepoTab::startLocalOp(const QString &what, const QString &busyText, const Q
     m_opWhat = what;
     m_opOkMessage = okMessage;
     m_diff->setActionsBusy(files, hunkFile, hunk);
+    m_diffBusy->start(busyText);
     m_filesBusy->start(busyText);
     if (m_commitPane) m_commitPane->setStagingBusy(true);
     updateLocalUi();
@@ -2124,6 +2128,7 @@ void RepoTab::settleLocalOp() {
 void RepoTab::endLocalOp() {
     m_opPhase = LocalOpPhase::None;
     m_diff->clearActionsBusy();
+    m_diffBusy->stop();
     m_filesBusy->stop();
     if (m_commitPane) m_commitPane->setStagingBusy(false);
     updateLocalUi();

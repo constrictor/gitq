@@ -49,8 +49,8 @@ such as git-lfs can take a while). From the click until the refreshed diff is sh
   all / Unstage all, the Files pane's row button, Undo last discard and Commit are unavailable. A
   double click, or a click on another hunk whose position the operation may change, can't act on
   what is no longer shown;
-- the Files pane is dimmed and shows a spinner with what is being done ("Staging…"). It fades in
-  and out, so a quick operation shows as a brief dimming.
+- the Diff and Files panes are dimmed and show a spinner with what is being done ("Staging…"). It
+  fades in and out, so a quick operation shows as a brief dimming.
 
 Hunk buttons are offered only where git can apply the hunk as shown. They are hidden when:
 
@@ -166,8 +166,8 @@ applied, the user is told, and the diff refreshes.
   changes. `startLocalOp()` runs an operation's git commands on a worker thread with a repository
   handle of its own. One operation runs at a time: from the start until the refreshed view, which
   `settleLocalOp()` waits for, the buttons are disabled (`DiffView::setActionsBusy()`,
-  `FileListDelegate::setBusy()`, `CommitPane::setStagingBusy()`) and `BusyOverlay` covers the file
-  list. The refresh:
+  `FileListDelegate::setBusy()`, `CommitPane::setStagingBusy()`) and a `BusyOverlay` covers the
+  diff and another the file list. The refresh:
   - `refreshLocalChanges()` reads the status in the background.
   - If the same rows still apply, only the diff is redone, and it is redisplayed only if it
     changed.
@@ -193,7 +193,7 @@ applied, the user is told, and the diff refreshes.
   drives the window:
   - clicks a Stage hunk button;
   - checks that, until the outcome is shown, buttons are disabled, a second click does nothing and the
-    file list shows the spinner;
+    diff and the file list show the spinner;
   - stages a new file;
   - checks the staged row's buttons;
   - types a message (checking that list shortcuts don't fire), commits with Ctrl+Return, and

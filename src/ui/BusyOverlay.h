@@ -1,7 +1,7 @@
-// A spinner over a widget whose content is about to change, e.g. the file list while a staging
-// operation runs: the widget is dimmed and a turning arc, with a short text under it, is drawn in its
-// middle. It fades in and out, so that a short wait shows as a brief dimming rather than a flash.
-// Mouse events go through to the widget.
+// A spinner over a widget whose content is about to change, e.g. the diff and the file list while a
+// staging operation runs: the widget is dimmed and a turning arc, with a short text under it, is
+// drawn in its middle. It fades in and out, so that a short wait shows as a brief dimming rather
+// than a flash. Mouse events go through to the widget.
 #pragma once
 
 #include <QElapsedTimer>

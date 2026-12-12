@@ -250,7 +250,7 @@ private:
     // A staging operation (stage, unstage, discard, delete, undo discard): `work` runs in the
     // background. Until the view shows its outcome no other one can be started: the buttons of the
     // files `files`, or of hunk `hunk` of `hunkFile`, disappear, the other buttons are disabled, and
-    // the Files pane shows a spinner with `busyText`. `what` names the operation in a failure
+    // the Diff and Files panes show a spinner with `busyText`. `what` names the operation in a failure
     // message, `okMessage` is shown in the status bar when it succeeds.
     void startLocalOp(const QString &what, const QString &busyText, const QString &okMessage, LocalWork work,
                       const QStringList &files, const QString &hunkFile = {}, int hunk = -1);
@@ -398,7 +398,7 @@ private:
     bool m_opStatePending = false;   // Refreshing: the local state is still being read
     quint64 m_diffDoneSeq = 0;       // the last diff onDiffReady() took (shown, or unchanged)
     bool m_loading = false;          // startLoad() until onLoadFinished()
-    BusyOverlay *m_filesBusy = nullptr;
+    BusyOverlay *m_diffBusy = nullptr, *m_filesBusy = nullptr;
     std::shared_ptr<std::atomic<bool>> m_nearbyCancel;
     FindSpec m_findSpec;
     bool m_contentSearchDone = true;

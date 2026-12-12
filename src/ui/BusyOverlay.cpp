@@ -16,7 +16,6 @@ constexpr double kVeil = 0.55;   // how much the widget is dimmed
 } // namespace
 
 BusyOverlay::BusyOverlay(QWidget *target) : QWidget(target) {
-    setObjectName(QStringLiteral("busyOverlay"));
     setAttribute(Qt::WA_TransparentForMouseEvents);
     setFocusPolicy(Qt::NoFocus);
     hide();

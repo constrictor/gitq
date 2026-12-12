@@ -1242,15 +1242,16 @@ private slots:
         child<QTreeView>(&w, "commitList")->setCurrentIndex(model(&w)->index(0, 0));
         auto *diff = child<DiffView>(&w, "diffView");
         QTRY_COMPARE(diff->hunkCount(a), 2);
-        auto *overlay = child<BusyOverlay>(&w, "busyOverlay");
+        auto *overlay = child<BusyOverlay>(&w, "filesBusy");
+        auto *diffOverlay = child<BusyOverlay>(&w, "diffBusy");
         auto *stageAll = child<QToolButton>(&w, "stageAll");
         auto *rows = qobject_cast<FileListDelegate *>(child<QTreeView>(&w, "fileList")->itemDelegate());
         QVERIFY(rows);
         QTRY_VERIFY(stageAll->isVisible());
-        QVERIFY(!diff->actionsBusy() && !overlay->isRunning() && !rows->isBusy());
+        QVERIFY(!diff->actionsBusy() && !overlay->isRunning() && !diffOverlay->isRunning() && !rows->isBusy());
 
-        // Click a.txt's first "Stage hunk": git runs in the background, no button acts and the file
-        // list shows a spinner until the refreshed diff is shown.
+        // Click a.txt's first "Stage hunk": git runs in the background, no button acts and the diff
+        // and the file list show a spinner until the refreshed diff is shown.
         diff->scrollToFile(a);
         QTextBlock hunkLine;
         for (QTextBlock blk = diff->document()->begin(); blk.isValid(); blk = blk.next())
@@ -1261,6 +1262,8 @@ private slots:
         QVERIFY(diff->actionsBusy());
         QVERIFY(overlay->isRunning());
         QCOMPARE(overlay->text(), QStringLiteral("Staging…"));
+        QVERIFY(diffOverlay->isRunning());
+        QCOMPARE(diffOverlay->text(), QStringLiteral("Staging…"));
         QVERIFY(rows->isBusy());
         QVERIFY(!stageAll->isVisible());
         // A second click, and another file's button, do nothing meanwhile.
@@ -1269,6 +1272,7 @@ private slots:
 
         QTRY_VERIFY(!diff->actionsBusy());
         QVERIFY(!overlay->isRunning());
+        QVERIFY(!diffOverlay->isRunning());
         QVERIFY(!rows->isBusy());
         QVERIFY(stageAll->isVisible());
         QCOMPARE(model(&w)->rowCount(), 3);   // the staged changes row came
