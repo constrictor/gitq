@@ -99,8 +99,15 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   Side by side, the old version is on the left and the new on the right, similar lines facing each
   other, missing lines hatched and long lines wrapped to the column width (laid out again when the
   pane is resized); the new side's line numbers are between the columns.
-  A strip in the diff's scroll bar marks where the removed and added lines, the files and the search
-  hits are.
+  Code a commit moves, within a file or to another one, is marked as moved rather than removed and
+  added, like `git diff --color-moved`: the lines are tinted purple where they were removed and teal
+  where they were added, with a bar beside each moved run. The run's first line has a link to the
+  other end (*moved to b.c:12 ↓*, *moved from a.c:40 ↑*) that scrolls there and selects the lines.
+  A run must hold at least 20 letters and digits, so a stray `}` doesn't count. Lines that only
+  changed their indentation are still found moved, but not when they stay in place (code wrapped in
+  a new `if`). Preferences can turn this off.
+  A strip in the diff's scroll bar marks where the removed, added and moved lines, the files and the
+  search hits are.
   A gutter shows old and new line numbers (the result's for merges; one column in Tree mode); clicking
   it selects the line, right-clicking it opens the line's menu.
 - Diff tool bar in one compact row: Diff / Old / New version, unified or side-by-side diff, lines of
@@ -211,7 +218,7 @@ can be chosen at the top: the upstream and the positions in the branch's reflog.
 
 ```
 src/git/     git layer (no widgets): Repository, RevArgs, LogLoader, DiffEngine, Ops, Search,
-             Blame, NearbyRefs, Reflog, RangeDiff (libgit2); GitCli (runs git), Staging (stage / unstage / discard
+             Blame, NearbyRefs, Reflog, RangeDiff (libgit2); MovedLines (moved code in a diff); GitCli (runs git), Staging (stage / unstage / discard
              files and hunks, commit)
 src/graph/   GraphLayout: incremental lane assignment with long-edge elision
 src/model/   CommitModel (list + graph), FileListModel

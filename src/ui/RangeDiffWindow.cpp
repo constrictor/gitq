@@ -385,6 +385,7 @@ void RangeDiffWindow::showDiff() {
     const QString top = m_diff->fileAtTop();   // kept when only the layout changes
     QScopedValueRollback syncing(m_syncing, true);
     m_diff->setLineNumbers(false);
+    m_diff->setMarkMoved(false);   // a section is a pair of commits, not a file
     m_diff->setSideBySide(m_sideBySide->isChecked());
     m_diff->showRangeHeader(text.join(QLatin1Char('\n')));
     m_diff->appendDiff(m_result.diff);

@@ -1498,6 +1498,64 @@ private slots:
         w.close();
     }
 
+    void movedCode() {
+        // first() moves from a.c to b.c.
+        const QByteArray first = "int first(void)\n{\n    return compute_something(1, 2, 3);\n}\n";
+        const QByteArray second = "int second(void)\n{\n    return other_thing(4, 5);\n}\n";
+        test::TestRepo r;
+        r.commit("Base", {{"a.c", first + "\n" + second}, {"b.c", "int z;\n"}});
+        const QString id = r.commit("Move first() to b.c", {{"a.c", second}, {"b.c", "int z;\n" + first}});
+        Settings::instance().markMoved = true;
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        selectId(&w, id);
+        auto *view = child<DiffView>(&w, "diffView");
+        QTRY_COMPARE(view->moves().size(), 1);
+        QCOMPARE(view->moves()[0].length, 4);
+        shot(&w, QStringLiteral("moved-code"));
+
+        // The removed end links to the added one: clicking it selects those lines.
+        auto lineFile = [view] { return view->lineInfoAt(view->cursorRect().center()).path; };
+        QRectF link = view->moveLink(0, true);
+        QVERIFY(!link.isNull());
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, link.center().toPoint());
+        QVERIFY(view->textCursor().selectedText().contains(QStringLiteral("compute_something")));
+        QCOMPARE(lineFile(), QStringLiteral("b.c"));
+        // And back.
+        link = view->moveLink(0, false);
+        QVERIFY(!link.isNull());
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, link.center().toPoint());
+        QCOMPARE(lineFile(), QStringLiteral("a.c"));
+        bool old = false;
+        QCOMPARE(view->moveAt(view->cursorRect().center(), &old), 0);
+        QVERIFY(old);
+
+        // Side by side too.
+        child<QToolButton>(&w, "viewSplit")->click();
+        auto splitRows = [&] {   // a context line shows on both sides of its row
+            for (const QString &l : diffText(&w).split(QLatin1Char('\n')))
+                if (l.count(QStringLiteral("int second(void)")) == 2) return true;
+            return false;
+        };
+        QTRY_VERIFY(splitRows());
+        QCOMPARE(view->moves().size(), 1);
+        QVERIFY(!view->moveLink(0, true).isNull());
+        QVERIFY(view->goToMoveEnd(0, true));
+        QCOMPARE(lineFile(), QStringLiteral("b.c"));
+        shot(&w, QStringLiteral("moved-code-split"));
+        child<QToolButton>(&w, "viewUnified")->click();
+
+        // The preference turns it off.
+        Settings::instance().markMoved = false;
+        w.currentTab()->settingsChanged(false);
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("compute_something")));
+        QVERIFY(view->moves().isEmpty());
+        Settings::instance().markMoved = true;
+        w.close();
+    }
+
     void compareVersions() {
         // topic (A, B, C) rebased onto master, B changed on the way and C dropped.
         test::TestRepo r;

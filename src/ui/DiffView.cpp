@@ -243,7 +243,9 @@ protected:
         case DiffView::OldStyle:
         case DiffView::NewStyle: {
             // The text keeps its colour on the tinted line; the +/- marks take the line's colour.
-            QTextCharFormat mark = fg(style == DiffView::OldStyle ? st.diffOldColor : st.diffNewColor);
+            const bool old = style == DiffView::OldStyle;
+            const bool moved = (old ? m_view->m_movedOld : m_view->m_movedNew).contains(n);
+            QTextCharFormat mark = fg(moved ? DiffView::movedColor(old) : old ? st.diffOldColor : st.diffNewColor);
             mark.setFontWeight(QFont::Bold);
             setFormat(0, qMin(marks, int(text.size())), mark);
             break;
@@ -419,6 +421,11 @@ void DiffView::clearAll() {
     m_splitRows.clear();
     m_splitWidth = 0;
     m_hasResult = false;
+    m_moves.clear();
+    m_moveRows.clear();
+    m_movedAt.clear();
+    m_movedOld.clear();
+    m_movedNew.clear();
     m_markers.clear();
     m_nearbyBlock = -1;
     m_lastTopFile.clear();
@@ -713,11 +720,17 @@ void DiffView::paintGutter(QPaintEvent *e) {
             headerBar(row);
             continue;
         }
-        if (n < m_style.size() && (m_style[n] == OldStyle || m_style[n] == NewStyle))
-            p.fillRect(QRectF(0, r.top(), w - 1, r.height()), wordBg(m_style[n] == OldStyle));
+        if (n < m_style.size() && (m_style[n] == OldStyle || m_style[n] == NewStyle)) {
+            const bool old = m_style[n] == OldStyle;
+            const bool moved = (old ? m_movedOld : m_movedNew).contains(n);
+            p.fillRect(QRectF(0, r.top(), w - 1, r.height()),
+                       moved ? Settings::mix(movedBg(old), movedColor(old), 0.15) : wordBg(old));
+        }
         if (auto split = m_splitRows.constFind(n); split != m_splitRows.cend()) {
             // Side by side: the old side's numbers here, the new side's between the columns.
-            if (split->left == QLatin1Char('-')) p.fillRect(QRectF(0, r.top(), w - 1, r.height()), wordBg(true));
+            if (split->left == QLatin1Char('-'))
+                p.fillRect(QRectF(0, r.top(), w - 1, r.height()),
+                           m_movedOld.contains(n) ? Settings::mix(movedBg(true), movedColor(true), 0.15) : wordBg(true));
             if (m_meta[n].oldLine > 0) {
                 p.setPen(number);
                 p.drawText(QRectF(0, r.top(), column - 4, lineH), Qt::AlignRight | Qt::AlignVCenter,
@@ -778,15 +791,24 @@ void DiffView::paintEvent(QPaintEvent *e) {
                 const QBrush filler(Settings::mix(st.bgColor, st.fgColor, 0.12), Qt::BDiagPattern);
                 auto side = [&](QChar kind, double x1, double x2, bool old) {
                     const QRectF rr(x1, r.top(), x2 - x1, r.height());
+                    const bool moved = (old ? m_movedOld : m_movedNew).contains(n);
                     if (kind.isNull()) p.fillRect(rr, filler);
+                    else if (moved) p.fillRect(rr, movedBg(old));
                     else if (kind != QLatin1Char(' ')) p.fillRect(rr, old ? st.diffOldBg : st.diffNewBg);
                 };
                 side(row.left, 0, leftEnd, true);
                 side(row.right, mid, viewport()->width(), false);
-                if (row.right == QLatin1Char('+')) p.fillRect(QRectF(leftEnd, r.top(), mid - leftEnd, r.height()), wordBg(false));
+                if (row.right == QLatin1Char('+'))
+                    p.fillRect(QRectF(leftEnd, r.top(), mid - leftEnd, r.height()),
+                               m_movedNew.contains(n) ? Settings::mix(movedBg(false), movedColor(false), 0.15) : wordBg(false));
                 continue;
             }
-            const QColor bg = style == OldStyle ? st.diffOldBg : style == NewStyle ? st.diffNewBg : style == HunkStyle ? hunkBg : QColor();
+            const bool moved = (style == OldStyle && m_movedOld.contains(n)) || (style == NewStyle && m_movedNew.contains(n));
+            const QColor bg = moved ? movedBg(style == OldStyle)
+                              : style == OldStyle ? st.diffOldBg
+                              : style == NewStyle ? st.diffNewBg
+                              : style == HunkStyle ? hunkBg
+                                                   : QColor();
             if (bg.isValid()) p.fillRect(QRectF(0, r.top(), viewport()->width(), r.height()), bg);
         }
     }
@@ -807,6 +829,33 @@ void DiffView::paintEvent(QPaintEvent *e) {
             p.fillRect(QRectF(buttons.last().rect.left() - 8, r.top(), r.right() - buttons.last().rect.left() + 8, r.height()), hunkBg);
             for (const Button &bt : buttons)
                 if (!hiddenWhileBusy(bt)) paintButton(&p, bt, hunkBg);
+        }
+    }
+    if (!m_moves.isEmpty()) {
+        // Moved runs: a bar along the left edge of each end (each run its own, a gap between
+        // runs that follow each other), and the link to the other end on its first line.
+        QPainter p(viewport());
+        const QPointF offset = contentOffset();
+        const double leftEnd = m_splitWidth > 0 ? splitRightX() - (kSplitMiddle - 1) * charWidth() : 0;
+        for (QTextBlock b = firstVisibleBlock(); b.isValid(); b = b.next()) {
+            const QRectF r = blockBoundingGeometry(b).translated(offset);
+            if (r.top() > e->rect().bottom()) break;
+            const int n = b.blockNumber();
+            auto bar = [&](const QHash<int, int> &moved, bool old, double x) {
+                const auto it = moved.constFind(n);
+                if (it == moved.cend()) return;
+                const MoveRows &rows = m_moveRows[it.value()];
+                const double top = r.top() + (n == (old ? rows.oldFirst : rows.newFirst) ? 2 : 0);
+                p.fillRect(QRectF(x, top, 3, r.bottom() - top), movedColor(old));
+            };
+            bar(m_movedOld, true, 0);
+            bar(m_movedNew, false, m_splitWidth > 0 ? leftEnd + 1 : 0);
+            for (const Button &bt : moveLinks(n, r)) {
+                const bool old = bt.action == MoveToLink;
+                const QColor base = movedBg(old);
+                p.fillRect(QRectF(bt.rect.left() - 6, r.top(), bt.rect.width() + 12, r.height()), base);
+                paintButton(&p, bt, base);
+            }
         }
     }
     if (m_splitWidth > 0 && !m_splitRows.isEmpty()) {
@@ -1044,7 +1093,24 @@ bool DiffView::viewportEvent(QEvent *e) {
             case DiscardAction: tip = b->hunk >= 0 ? tr("Revert this hunk in the work tree") : tr("Revert the file in the work tree to the index"); break;
             case DeleteAction: tip = tr("Delete this untracked file"); break;
             case CopyPathButton: tip = tr("Copy the path %1").arg(b->path); break;
+            case MoveFromLink:
+            case MoveToLink: {
+                const MovedBlock &mb = m_moves[b->hunk];
+                const FileDiff &other = m_lastResult.files[b->action == MoveToLink ? mb.newFile : mb.oldFile];
+                tip = (b->action == MoveToLink ? tr("Go to where these lines were added: %1") : tr("Go to where these lines were removed: %1"))
+                          .arg(other.path());
+                break;
             }
+            }
+            QToolTip::showText(he->globalPos(), tip, viewport());
+            return true;
+        }
+        bool old = false;
+        if (const int move = moveAt(he->pos(), &old); move >= 0) {
+            const MovedBlock &mb = m_moves[move];
+            const FileDiff &other = m_lastResult.files[old ? mb.newFile : mb.oldFile];
+            QString tip = old ? tr("Moved to %1").arg(other.path()) : tr("Moved from %1").arg(other.path());
+            if (mb.reindented) tip += tr(", indented differently");
             QToolTip::showText(he->globalPos(), tip, viewport());
             return true;
         }
@@ -1091,6 +1157,8 @@ void DiffView::rerenderBody() {
     m_fileStarts.erase(m_fileStarts.lowerBound(m_headerEnd), m_fileStarts.end());
     for (auto it = m_hunkActions.begin(); it != m_hunkActions.end();) it = it.key() >= m_headerEnd ? m_hunkActions.erase(it) : std::next(it);
     m_splitRows.clear();
+    m_movedOld.clear();
+    m_movedNew.clear();
     const DiffResult diff = m_lastResult;
     appendDiff(diff);
     verticalScrollBar()->setValue(keep);
@@ -1107,8 +1175,25 @@ void DiffView::appendDiff(const DiffResult &diff) {
     m_lastResult = diff;
     m_hasResult = true;
     m_splitWidth = m_sideBySide && m_mode == ShowDiff ? splitColumns() : 0;
+    m_moves.clear();
+    m_moveRows.clear();
+    m_movedAt.clear();
+    if (m_markMoved && m_mode == ShowDiff && m_wordMode == LineDiff) {
+        m_moves = MovedLines::find(diff);
+        m_moveRows.resize(m_moves.size());
+        auto key = [](int file, int line) { return (quint64(quint32(file)) << 32) | quint32(line); };
+        for (int k = 0; k < m_moves.size(); ++k) {
+            const MovedBlock &mb = m_moves[k];
+            for (int j = 0; j < mb.length; ++j) {
+                m_movedAt.insert(key(mb.oldFile, mb.oldLine + j), {k, true});
+                m_movedAt.insert(key(mb.newFile, mb.newLine + j), {k, false});
+            }
+        }
+    }
     if (!diff.error.isEmpty()) addBodyLine(diff.error, ErrorStyle, {});
-    for (const FileDiff &f : diff.files) {
+    for (int fi = 0; fi < diff.files.size(); ++fi) {
+        const FileDiff &f = diff.files[fi];
+        m_curFile = fi;
         if (f.submodule >= 0 && f.submodule < diff.submodules.size() && diff.submodules[f.submodule].detailed) {
             const int start = int(m_meta.size());
             renderSubmodule(diff.submodules[f.submodule]);
@@ -1116,6 +1201,8 @@ void DiffView::appendDiff(const DiffResult &diff) {
         } else
             renderFile(f);
     }
+    m_curFile = -1;
+    m_movedAt.clear();
     flushBody();
     updateGutter();
     // The gutter's width may have changed the room for the columns.
@@ -1221,9 +1308,10 @@ void DiffView::renderSplitFile(const FileDiff &f, const DiffLineInfo &fileMeta) 
     QList<SideLine> dels, adds;
     // A change: similar lines side by side; the lines between them side by side as they come.
     auto flush = [&] {
+        // Moved lines are not paired with the lines around them.
         QStringList olds, news;
-        for (const SideLine &l : std::as_const(dels)) olds << l.text;
-        for (const SideLine &l : std::as_const(adds)) news << l.text;
+        for (const SideLine &l : std::as_const(dels)) olds << (movedLine(l.index) >= 0 ? QString() : l.text);
+        for (const SideLine &l : std::as_const(adds)) news << (movedLine(l.index) >= 0 ? QString() : l.text);
         QList<QPair<int, int>> pairs = pairSimilarLines(olds, news);
         pairs.append({int(dels.size()), int(adds.size())});   // the end
         int di = 0, ai = 0;
@@ -1240,7 +1328,8 @@ void DiffView::renderSplitFile(const FileDiff &f, const DiffLineInfo &fileMeta) 
         dels.clear();
         adds.clear();
     };
-    for (const QString &line : f.lines) {
+    for (int li = 0; li < f.lines.size(); ++li) {
+        const QString &line = f.lines[li];
         if (!inHunks) {
             if (!line.startsWith(QLatin1String("@@"))) {
                 if (!line.startsWith(QLatin1String("diff --")) && !line.startsWith(QLatin1String("--- ")) &&
@@ -1270,12 +1359,12 @@ void DiffView::renderSplitFile(const FileDiff &f, const DiffLineInfo &fileMeta) 
         const QString text = expand(line.mid(1));
         if (kind == QLatin1Char('-')) {
             if (!adds.isEmpty()) flush();
-            dels.append({kind, text, oldNo++});
+            dels.append({kind, text, oldNo++, li});
         } else if (kind == QLatin1Char('+')) {
-            adds.append({kind, text, newNo++});
+            adds.append({kind, text, newNo++, li});
         } else {
             flush();
-            addSplitRows(path, {kind, text, oldNo++}, {kind, text, newNo++});
+            addSplitRows(path, {kind, text, oldNo++, li}, {kind, text, newNo++, li});
         }
     }
     flush();
@@ -1283,8 +1372,11 @@ void DiffView::renderSplitFile(const FileDiff &f, const DiffLineInfo &fileMeta) 
 
 void DiffView::addSplitRows(const QString &path, const SideLine &left, const SideLine &right) {
     const int w = m_splitWidth;
+    const bool leftMoved = left.kind == QLatin1Char('-') && movedLine(left.index) >= 0;
+    const bool rightMoved = right.kind == QLatin1Char('+') && movedLine(right.index) >= 0;
     QList<WordRange> lw, rw;
-    if (left.kind == QLatin1Char('-') && right.kind == QLatin1Char('+') && changedWords(left.text, right.text, 0, &lw, &rw) < 0.4) {
+    if (left.kind == QLatin1Char('-') && right.kind == QLatin1Char('+') && !leftMoved && !rightMoved &&
+        changedWords(left.text, right.text, 0, &lw, &rw) < 0.4) {
         lw.clear();
         rw.clear();
     }
@@ -1317,6 +1409,8 @@ void DiffView::addSplitRows(const QString &path, const SideLine &left, const Sid
             meta.newLine = right.kind.isNull() ? 0 : right.line;
         }
         m_splitRows.insert(int(m_meta.size()), {left.kind, right.kind});
+        if (leftMoved) noteMoved(left.index, int(m_meta.size()));
+        if (rightMoved) noteMoved(right.index, int(m_meta.size()));
         addBodyLine(text, SplitStyle, meta, ranges, 0);
     }
 }
@@ -1365,17 +1459,25 @@ void DiffView::renderFile(const FileDiff &f) {
     struct RunLine {
         QString text;
         DiffLineInfo meta;
+        int index;   // in f.lines
     };
     QList<RunLine> lineDels, lineAdds;
     auto flushLines = [&] {
         QList<QList<WordRange>> delWords(lineDels.size()), addWords(lineAdds.size());
+        // Moved lines are not paired with the lines around them: they show no changed words.
         QStringList olds, news;
-        for (const RunLine &l : std::as_const(lineDels)) olds << l.text.mid(1);
-        for (const RunLine &l : std::as_const(lineAdds)) news << l.text.mid(1);
+        for (const RunLine &l : std::as_const(lineDels)) olds << (movedLine(l.index) >= 0 ? QString() : l.text.mid(1));
+        for (const RunLine &l : std::as_const(lineAdds)) news << (movedLine(l.index) >= 0 ? QString() : l.text.mid(1));
         for (const auto &[i, k] : pairSimilarLines(olds, news))
             changedWords(olds[i], news[k], 1, &delWords[i], &addWords[k]);
-        for (int i = 0; i < lineDels.size(); ++i) addBodyLine(lineDels[i].text, OldStyle, lineDels[i].meta, delWords[i], 1);
-        for (int i = 0; i < lineAdds.size(); ++i) addBodyLine(lineAdds[i].text, NewStyle, lineAdds[i].meta, addWords[i], 1);
+        for (int i = 0; i < lineDels.size(); ++i) {
+            noteMoved(lineDels[i].index, int(m_meta.size()));
+            addBodyLine(lineDels[i].text, OldStyle, lineDels[i].meta, delWords[i], 1);
+        }
+        for (int i = 0; i < lineAdds.size(); ++i) {
+            noteMoved(lineAdds[i].index, int(m_meta.size()));
+            addBodyLine(lineAdds[i].text, NewStyle, lineAdds[i].meta, addWords[i], 1);
+        }
         lineDels.clear();
         lineAdds.clear();
     };
@@ -1386,7 +1488,8 @@ void DiffView::renderFile(const FileDiff &f) {
         adds.clear();
     };
 
-    for (const QString &line : f.lines) {
+    for (int li = 0; li < f.lines.size(); ++li) {
+        const QString &line = f.lines[li];
         if (!inHunks) {
             if (line.startsWith(QLatin1String("@@"))) {
                 inHunks = true;
@@ -1441,7 +1544,7 @@ void DiffView::renderFile(const FileDiff &f) {
         if (m_mode == ShowNew && isDel) continue;
         if (pairLines && (isDel || isAdd)) {
             if (isDel && !lineAdds.isEmpty()) flushLines();
-            (isDel ? lineDels : lineAdds).append({line, meta});
+            (isDel ? lineDels : lineAdds).append({line, meta, li});
             continue;
         }
         flushLines();
@@ -1802,13 +1905,16 @@ void DiffView::updateMarkers(const QList<int> &searchHits) {
         m_markers.append({from / total, to / total, c});
     };
     const QColor removed = st.diffOldColor, added = st.diffNewColor;
+    const QColor movedFrom = movedColor(true), movedTo = movedColor(false);
     for (int n = m_headerEnd; n < m_style.size(); ++n) {
         QColor c;
-        if (m_style[n] == OldStyle) c = removed;
-        else if (m_style[n] == NewStyle) c = added;
+        if (m_style[n] == OldStyle) c = m_movedOld.contains(n) ? movedFrom : removed;
+        else if (m_style[n] == NewStyle) c = m_movedNew.contains(n) ? movedTo : added;
         else if (m_style[n] == SplitStyle) {
             const SplitRow row = m_splitRows.value(n);
-            c = row.right == QLatin1Char('+') ? added : row.left == QLatin1Char('-') ? removed : QColor();
+            c = row.right == QLatin1Char('+')  ? (m_movedNew.contains(n) ? movedTo : added)
+                : row.left == QLatin1Char('-') ? (m_movedOld.contains(n) ? movedFrom : removed)
+                                               : QColor();
         }
         if (c.isValid()) add(n, n + 1, c);
     }
@@ -1893,6 +1999,117 @@ QList<QPair<int, QRectF>> layoutButtons(const QPaintDevice *device, int actions,
 
 } // namespace
 
+// ---- Moved code -------------------------------------------------------------------------------
+
+QColor DiffView::movedColor(bool old) {
+    // Hues of their own, apart from the removed red and added green (git's magenta and cyan).
+    if (Settings::darkTheme()) return old ? QColor(0xd2, 0x99, 0xff) : QColor(0x4d, 0xd0, 0xe1);
+    return old ? QColor(0x8e, 0x3f, 0xc9) : QColor(0x0a, 0x7c, 0x8c);
+}
+
+QColor DiffView::movedBg(bool old) {
+    const Settings &st = Settings::instance();
+    return Settings::mix(st.bgColor, movedColor(old), Settings::darkTheme() ? 0.16 : 0.09);
+}
+
+int DiffView::movedLine(int index, bool *old) const {
+    if (index < 0 || m_curFile < 0 || m_movedAt.isEmpty()) return -1;
+    const auto it = m_movedAt.constFind((quint64(quint32(m_curFile)) << 32) | quint32(index));
+    if (it == m_movedAt.cend()) return -1;
+    if (old) *old = it->second;
+    return it->first;
+}
+
+void DiffView::noteMoved(int index, int block) {
+    bool old = false;
+    const int move = movedLine(index, &old);
+    if (move < 0) return;
+    (old ? m_movedOld : m_movedNew).insert(block, move);
+    MoveRows &rows = m_moveRows[move];
+    int &first = old ? rows.oldFirst : rows.newFirst, &last = old ? rows.oldLast : rows.newLast;
+    if (first < 0 || block < first) first = block;
+    last = qMax(last, block);
+}
+
+QString DiffView::moveLinkText(int move, bool fromOld) const {
+    if (move < 0 || move >= m_moves.size()) return {};
+    const MovedBlock &mb = m_moves[move];
+    const MoveRows &rows = m_moveRows[move];
+    const int here = fromOld ? rows.oldFirst : rows.newFirst, there = fromOld ? rows.newFirst : rows.oldFirst;
+    if (there < 0 || there >= m_meta.size()) return fromOld ? tr("moved") : tr("moved here");
+    const int line = fromOld ? m_meta[there].newLine : m_meta[there].oldLine;
+    QString where;
+    if (mb.oldFile == mb.newFile) {
+        where = tr("line %1").arg(line);
+    } else {
+        const QString path = m_lastResult.files[fromOld ? mb.newFile : mb.oldFile].path();
+        where = QStringLiteral("%1:%2").arg(path.mid(path.lastIndexOf(QLatin1Char('/')) + 1)).arg(line);
+    }
+    const QString arrow = there < here ? QStringLiteral(" \u2191") : QStringLiteral(" \u2193");
+    return (fromOld ? tr("moved to %1") : tr("moved from %1")).arg(where) + arrow;
+}
+
+QList<DiffView::Button> DiffView::moveLinks(int block, const QRectF &r) const {
+    QList<Button> out;
+    if (m_moves.isEmpty() || block >= m_meta.size()) return out;
+    const QFontMetricsF fm(buttonFont(), viewport());
+    const double h = qMin(r.height(), fm.height() + 2);
+    auto link = [&](const QHash<int, int> &moved, bool old, double right) {
+        const auto it = moved.constFind(block);
+        if (it == moved.cend()) return;
+        const MoveRows &rows = m_moveRows[it.value()];
+        if ((old ? rows.oldFirst : rows.newFirst) != block) return;
+        const double w = fm.horizontalAdvance(moveLinkText(it.value(), old)) + 8;
+        out.append({QRectF(right - w, r.center().y() - h / 2, w, h), m_meta[block].path, it.value(),
+                    old ? MoveToLink : MoveFromLink});
+    };
+    if (m_splitWidth > 0 && m_splitRows.contains(block)) {
+        link(m_movedOld, true, splitRightX() - kSplitMiddle * charWidth() - 4);
+        link(m_movedNew, false, viewport()->width() - 10);
+    } else {
+        link(m_movedOld, true, viewport()->width() - 10);
+        link(m_movedNew, false, viewport()->width() - 10);
+    }
+    return out;
+}
+
+int DiffView::moveAt(const QPoint &pos, bool *old) const {
+    const int b = cursorForPosition(pos).blockNumber();
+    auto at = [&](const QHash<int, int> &moved, bool isOld) {
+        const auto it = moved.constFind(b);
+        if (it == moved.cend()) return -1;
+        if (old) *old = isOld;
+        return it.value();
+    };
+    if (m_splitRows.contains(b)) {
+        const bool right = pos.x() >= splitRightX() - charWidth() * kSplitMiddle / 2;
+        return right ? at(m_movedNew, false) : at(m_movedOld, true);
+    }
+    const int o = at(m_movedOld, true);
+    return o >= 0 ? o : at(m_movedNew, false);
+}
+
+QRectF DiffView::moveLink(int move, bool old) const {
+    for (const Button &b : visibleButtons())
+        if (b.hunk == move && b.action == (old ? MoveToLink : MoveFromLink)) return b.rect;
+    return {};
+}
+
+bool DiffView::goToMoveEnd(int move, bool fromOld) {
+    if (move < 0 || move >= m_moveRows.size()) return false;
+    const MoveRows &rows = m_moveRows[move];
+    const int first = fromOld ? rows.newFirst : rows.oldFirst, last = fromOld ? rows.newLast : rows.oldLast;
+    if (first < 0) return false;
+    const QTextBlock fb = document()->findBlockByNumber(first), lb = document()->findBlockByNumber(last);
+    if (!fb.isValid() || !lb.isValid()) return false;
+    QTextCursor c(fb);
+    c.setPosition(lb.position() + lb.length() - 1, QTextCursor::KeepAnchor);
+    setTextCursor(c);
+    // A few lines below the top, clear of the sticky file header.
+    verticalScrollBar()->setValue(qMax(0, fb.firstLineNumber() - 3));
+    return true;
+}
+
 QList<DiffView::Button> DiffView::headerButtons(const QRectF &r, const FileHeader &h) const {
     QList<Button> out;
     if (!h.actions) return out;
@@ -1925,6 +2142,7 @@ QList<DiffView::Button> DiffView::visibleButtons() const {
         }
         if (auto ha = m_hunkActions.constFind(n); ha != m_hunkActions.cend() && n < m_meta.size())
             out += hunkButtons(r, m_meta[n].path, m_meta[n].hunk, ha.value());
+        out += moveLinks(n, r);
     }
     return out;
 }
@@ -1950,7 +2168,8 @@ QRectF DiffView::copyPathButton(const QString &path) const {
 std::optional<DiffView::Button> DiffView::buttonAt(const QPointF &pos) const {
     // While a staging operation runs only the copy buttons act.
     auto active = [this](const Button &b) -> std::optional<Button> {
-        if (m_actionsBusy && b.action != CopyPathButton) return std::nullopt;
+        if (m_actionsBusy && b.action != CopyPathButton && b.action != MoveFromLink && b.action != MoveToLink)
+            return std::nullopt;
         return b;
     };
     FileHeader h;
@@ -1987,13 +2206,24 @@ void DiffView::clearActionsBusy() {
 }
 
 bool DiffView::hiddenWhileBusy(const Button &b) const {
-    if (!m_actionsBusy || b.action == CopyPathButton) return false;
+    if (!m_actionsBusy || b.action == CopyPathButton || b.action == MoveFromLink || b.action == MoveToLink) return false;
     return m_busyFiles.contains(b.path) || (b.hunk >= 0 && b.hunk == m_busyHunk && b.path == m_busyHunkFile);
 }
 
 void DiffView::paintButton(QPainter *p, const Button &b, const QColor &base) const {
     const Settings &st = Settings::instance();
     const bool hover = b.rect == m_hoverButton;
+    if (b.action == MoveFromLink || b.action == MoveToLink) {
+        // A link in the run's colour, underlined when hovered.
+        QFont f = buttonFont();
+        f.setUnderline(hover);
+        p->save();
+        p->setFont(f);
+        p->setPen(movedColor(b.action == MoveToLink));
+        p->drawText(b.rect, Qt::AlignCenter, moveLinkText(b.hunk, b.action == MoveToLink));
+        p->restore();
+        return;
+    }
     if (b.action == CopyPathButton) {
         // Just the glyph, dimmed; hovered, in the text colour on a tinted square.
         if (hover) {
@@ -2054,6 +2284,8 @@ void DiffView::mouseReleaseEvent(QMouseEvent *e) {
             if (b->action == CopyPathButton) {
                 copyText(b->path);
                 emit statusMessage(tr("Copied path %1").arg(b->path), 3000);
+            } else if (b->action == MoveFromLink || b->action == MoveToLink) {
+                goToMoveEnd(b->hunk, b->action == MoveToLink);
             } else if (b->hunk >= 0) {
                 emit hunkActionRequested(b->path, b->hunk, b->action);
             } else {

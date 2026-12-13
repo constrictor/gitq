@@ -41,6 +41,7 @@ add_library(gitq_core STATIC
   src/git/NearbyRefs.h src/git/NearbyRefs.cpp
   src/git/Reflog.h src/git/Reflog.cpp
   src/git/RangeDiff.h src/git/RangeDiff.cpp
+  src/git/MovedLines.h src/git/MovedLines.cpp
   src/graph/GraphLayout.h src/graph/GraphLayout.cpp
   src/model/CommitModel.h src/model/CommitModel.cpp
   src/model/FileListModel.h src/model/FileListModel.cpp

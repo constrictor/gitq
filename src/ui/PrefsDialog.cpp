@@ -101,6 +101,7 @@ QWidget *PrefsDialog::generalPage() {
     boolField(f, tr("Limit diffs to listed paths"), m_s.limitDiffs);
     boolField(f, tr("Wrap long lines in the diff pane"), m_s.wrapDiff);
     boolField(f, tr("Syntax highlighting in the diff pane"), m_s.syntaxHighlighting);
+    boolField(f, tr("Mark moved code in the diff pane"), m_s.markMoved);
     intField(f, tr("Tab spacing"), m_s.tabStop, 1, 20);
     textField(f, tr("External diff tool"), m_s.extDiffTool);
     textField(f, tr("Date format (Qt syntax)"), m_s.dateFormat);

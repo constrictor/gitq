@@ -93,6 +93,10 @@ gitq fills the gap with a fast, focused history browser that:
   the nearest tags before/after it (computed in the background).
 - Unified or side-by-side diff with configurable context and whitespace handling, word-level diff
   modes, syntax highlighting, and views of the old or new file version. Merge commits show a combined diff.
+- Moved code (as `git diff --color-moved=blocks` finds it: runs of at least 20 letters and digits
+  removed in one place and added in another, within a file or between files, indentation aside
+  unless the lines stay where they were) is shown in colours of its own, each run linking to its
+  other end. Line diffs only; a preference turns it off.
 - Each file's diff starts with a header bar (status, path, line counts); the bar of the file being
   read sticks to the top, and a button after the path copies it to the clipboard.
 - Search within the diff.

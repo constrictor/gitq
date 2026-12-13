@@ -1163,6 +1163,7 @@ void RepoTab::onDiffReady() {
         showDiffHeader();
         m_diff->setMode(m_modeOld->isChecked() ? DiffView::ShowOld : m_modeNew->isChecked() ? DiffView::ShowNew : DiffView::ShowDiff);
         m_diff->setWordMode(DiffView::WordMode(m_wordDiff->currentIndex()));
+        m_diff->setMarkMoved(Settings::instance().markMoved);
         // Hunk buttons only on the changes, not on the old or new version.
         m_diff->setActions(localActionSet(), m_modeDiff->isChecked());
         bool switched = false;

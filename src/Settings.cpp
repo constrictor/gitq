@@ -142,6 +142,7 @@ void Settings::load() {
     showNearTags = q.value(QStringLiteral("showNearTags"), showNearTags).toBool();
     wrapDiff = q.value(QStringLiteral("wrapDiff"), wrapDiff).toBool();
     syntaxHighlighting = q.value(QStringLiteral("syntaxHighlighting"), syntaxHighlighting).toBool();
+    markMoved = q.value(QStringLiteral("markMoved"), markMoved).toBool();
     sideBySide = q.value(QStringLiteral("sideBySide"), sideBySide).toBool();
     fileListMode = q.value(QStringLiteral("fileListMode"), q.value(QStringLiteral("groupFiles"), false).toBool() ? 1 : 0).toInt();
     diffContext = q.value(QStringLiteral("diffContext"), diffContext).toInt();
@@ -216,6 +217,7 @@ void Settings::save() const {
     q.setValue(QStringLiteral("showNearTags"), showNearTags);
     q.setValue(QStringLiteral("wrapDiff"), wrapDiff);
     q.setValue(QStringLiteral("syntaxHighlighting"), syntaxHighlighting);
+    q.setValue(QStringLiteral("markMoved"), markMoved);
     q.setValue(QStringLiteral("sideBySide"), sideBySide);
     q.setValue(QStringLiteral("fileListMode"), fileListMode);
     q.remove(QStringLiteral("groupFiles"));

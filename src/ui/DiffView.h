@@ -3,6 +3,7 @@
 
 #include "git/CommitInfo.h"
 #include "git/DiffEngine.h"
+#include "git/MovedLines.h"
 #include "git/NearbyRefs.h"
 #include "git/Search.h"
 #include "ui/RefPills.h"
@@ -61,6 +62,20 @@ public:
     // like a diff of two patches). Takes effect with the next appendDiff().
     void setLineNumbers(bool on) { m_lineNumbers = on; }
     void setWordMode(WordMode m) { m_wordMode = m; }
+    // Whether code the diff moves (MovedLines) is marked: moved lines in colours of their own, the
+    // first line of each run with a link to the other end. Line diffs of the changes only; takes
+    // effect with the next appendDiff().
+    void setMarkMoved(bool on) { m_markMoved = on; }
+    // The moved runs marked in the diff shown.
+    const QList<MovedBlock> &moves() const { return m_moves; }
+    // The move a line of the diff belongs to (-1: none); `old`: whether it is the removed end. In
+    // side by side rows, the side under `viewportPos`.
+    int moveAt(const QPoint &viewportPos, bool *old = nullptr) const;
+    // Shows the other end of a move, seen from its `fromOld` end: scrolls to it and selects its lines.
+    bool goToMoveEnd(int move, bool fromOld);
+    // The link to the other end at the start of a move's `old` (or added) end, in viewport
+    // coordinates; null if not shown.
+    QRectF moveLink(int move, bool old) const;
     // Side by side: old and new versions in two columns (two-way diffs in Diff mode; the line /
     // word diff choice doesn't apply). Takes effect with the next appendDiff().
     void setSideBySide(bool on);
@@ -166,6 +181,10 @@ private:
     struct SplitRow {
         QChar left, right;
     };
+    // Moved code: the block range of each end of a move.
+    struct MoveRows {
+        int oldFirst = -1, oldLast = -1, newFirst = -1, newLast = -1;
+    };
     static constexpr int kSplitMiddle = 8;   // characters between the sides (new line numbers)
     // A file's header bar: status badge, path, line counts.
     struct FileHeader {
@@ -187,6 +206,10 @@ private:
     };
     // Button::action of the button after a header bar's path, which copies the path.
     static constexpr int CopyPathButton = 0x100;
+    // Button::action of the link at the start of a moved run to its other end (Button::hunk: the
+    // move); MoveFromLink on the added end, MoveToLink on the removed one.
+    static constexpr int MoveFromLink = 0x200;
+    static constexpr int MoveToLink = 0x400;
     // Where the parts of a file header bar go.
     struct HeaderLayout {
         QRectF badge;            // status badge (null: none)
@@ -210,6 +233,15 @@ private:
     QList<Button> visibleButtons() const;
     std::optional<Button> buttonAt(const QPointF &pos) const;
     void paintButton(QPainter *p, const Button &b, const QColor &base) const;
+    // Moved code: while rendering, the move of line `index` of the file rendered (-1: none) and
+    // noting that it is shown on block `block`.
+    int movedLine(int index, bool *old = nullptr) const;
+    void noteMoved(int index, int block);
+    // The links at the start of the moved runs on a visible line (`r`: its rectangle).
+    QList<Button> moveLinks(int block, const QRectF &r) const;
+    QString moveLinkText(int move, bool fromOld) const;
+    static QColor movedColor(bool old);
+    static QColor movedBg(bool old);
     // Header lines are inserted directly with formats (they contain links).
     void appendLine(const QString &text, const QTextCharFormat &fmt, const DiffLineInfo &meta = {},
                     const QTextBlockFormat &bfmt = QTextBlockFormat());
@@ -230,6 +262,7 @@ private:
         QChar kind;   // '-', '+', ' ' or null
         QString text;
         int line = 0;
+        int index = -1;   // in FileDiff::lines
     };
     void addSplitRows(const QString &path, const SideLine &left, const SideLine &right);
     // Width of a character of the diff text as the document lays it out. Measured in the view's
@@ -285,6 +318,12 @@ private:
     QList<quint8> m_style;                  // per block
     QList<quint8> m_markLen;                // per block: length of the +/- marks at its start
     QHash<int, QList<WordRange>> m_wordRanges;
+    bool m_markMoved = true;
+    QList<MovedBlock> m_moves;              // of the diff shown
+    QList<MoveRows> m_moveRows;             // per move
+    QHash<quint64, QPair<int, bool>> m_movedAt;   // (file index, line index) -> move, removed end
+    int m_curFile = -1;                     // while rendering: index of the file in the diff
+    QHash<int, int> m_movedOld, m_movedNew; // block number -> move of its removed / added line
     QStringList m_pending;                  // body lines not yet inserted
     QMap<int, FileHeader> m_fileStarts;     // block number of each file's header
     int m_headerEnd = 0;                    // block number where the comment ends

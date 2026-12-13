@@ -1,0 +1,190 @@
+// Moved code: the lines found moved are the ones git diff --color-moved marks.
+#include "TestRepo.h"
+#include "git/DiffEngine.h"
+#include "git/MovedLines.h"
+
+#include <QRegularExpression>
+#include <QSet>
+
+using namespace gitq;
+
+namespace {
+
+// "path:-12" for removed line 12 of path, "path:+3" for added line 3.
+using Lines = QSet<QString>;
+
+// The lines git marks moved in the diff of `rev`: with --color-moved=blocks, which like gitq leaves
+// out runs of fewer than 20 letters and digits, moved removed lines are bold magenta and moved added
+// ones bold cyan.
+Lines gitMoved(test::TestRepo &r, const QString &rev, const QStringList &extra = {}) {
+    static const QRegularExpression ansi(QStringLiteral("\x1b\\[[0-9;]*m"));
+    static const QRegularExpression hunk(QStringLiteral("^@@ -(\\d+)(?:,\\d+)? \\+(\\d+)(?:,\\d+)? @@"));
+    const QString out = r.git(QStringList{"show", "--color=always", "--color-moved=blocks", "--format="} + extra + QStringList{rev});
+    Lines moved;
+    QString path;
+    int oldNo = 0, newNo = 0;
+    for (const QString &raw : out.split(QLatin1Char('\n'))) {
+        const QString l = QString(raw).remove(ansi);
+        if (l.startsWith(QLatin1String("+++ b/"))) {
+            path = l.mid(6);
+            continue;
+        }
+        if (l.startsWith(QLatin1String("--- ")) || l.startsWith(QLatin1String("+++ ")) || l.startsWith(QLatin1String("diff ")) ||
+            l.startsWith(QLatin1String("index ")))
+            continue;
+        if (const auto m = hunk.match(l); m.hasMatch()) {
+            oldNo = m.captured(1).toInt();
+            newNo = m.captured(2).toInt();
+            continue;
+        }
+        if (l.startsWith(QLatin1Char('-'))) {
+            if (raw.startsWith(QLatin1String("\x1b[1;35m"))) moved << QStringLiteral("%1:-%2").arg(path).arg(oldNo);
+            ++oldNo;
+        } else if (l.startsWith(QLatin1Char('+'))) {
+            if (raw.startsWith(QLatin1String("\x1b[1;36m"))) moved << QStringLiteral("%1:+%2").arg(path).arg(newNo);
+            ++newNo;
+        } else if (l.startsWith(QLatin1Char(' '))) {
+            ++oldNo;
+            ++newNo;
+        }
+    }
+    return moved;
+}
+
+// Line numbers of the lines of a file's diff (old for removed lines, new for added ones).
+QList<int> lineNumbers(const FileDiff &f) {
+    static const QRegularExpression hunk(QStringLiteral("^@@ -(\\d+)(?:,\\d+)? \\+(\\d+)(?:,\\d+)? @@"));
+    QList<int> out(f.lines.size(), 0);
+    int oldNo = 0, newNo = 0;
+    bool in = false;
+    for (int i = 0; i < f.lines.size(); ++i) {
+        const QString &l = f.lines[i];
+        if (const auto m = hunk.match(l); m.hasMatch()) {
+            in = true;
+            oldNo = m.captured(1).toInt();
+            newNo = m.captured(2).toInt();
+            continue;
+        }
+        if (!in) continue;
+        if (l.startsWith(QLatin1Char('-'))) out[i] = oldNo++;
+        else if (l.startsWith(QLatin1Char('+'))) out[i] = newNo++;
+        else if (!l.startsWith(QLatin1Char('\\'))) {
+            ++oldNo;
+            ++newNo;
+        }
+    }
+    return out;
+}
+
+Lines ourMoved(const DiffResult &d, const QList<MovedBlock> &blocks) {
+    Lines moved;
+    for (const MovedBlock &b : blocks) {
+        const FileDiff &of = d.files[b.oldFile], &nf = d.files[b.newFile];
+        const QList<int> on = lineNumbers(of), nn = lineNumbers(nf);
+        for (int k = 0; k < b.length; ++k) {
+            if (!of.lines[b.oldLine + k].startsWith(QLatin1Char('-')) || !nf.lines[b.newLine + k].startsWith(QLatin1Char('+')))
+                moved << QStringLiteral("not a removed and an added line");
+            moved << QStringLiteral("%1:-%2").arg(of.path()).arg(on[b.oldLine + k]);
+            moved << QStringLiteral("%1:+%2").arg(nf.path()).arg(nn[b.newLine + k]);
+        }
+    }
+    return moved;
+}
+
+const QByteArray kFirst = "int first(void)\n{\n    return compute_something(1, 2, 3);\n}\n";
+const QByteArray kSecond = "int second(void)\n{\n    return other_thing(4, 5);\n}\n";
+const QByteArray kThird = "static void third(int n)\n{\n    for (int i = 0; i < n; ++i)\n        step(i);\n}\n";
+
+} // namespace
+
+class TestMovedLines : public QObject {
+    Q_OBJECT
+    LibGit2Init init;
+
+    QList<MovedBlock> movesOf(test::TestRepo &r, const QString &rev, DiffResult *out = nullptr) {
+        Repository repo = r.open();
+        const DiffResult d = DiffEngine::diffCommit(repo, Oid::fromHex(r.rev(rev)), DiffOptions());
+        if (out) *out = d;
+        return MovedLines::find(d);
+    }
+
+private slots:
+    void movedToAnotherFile() {
+        test::TestRepo r;
+        r.commit("a", {{"a.c", kFirst + "\n" + kSecond}, {"b.c", "int z;\n"}});
+        r.commit("b", {{"a.c", kSecond}, {"b.c", "int z;\n" + kFirst}});
+        DiffResult d;
+        const QList<MovedBlock> moves = movesOf(r, "HEAD", &d);
+        QCOMPARE(moves.size(), 1);
+        QCOMPARE(d.files[moves[0].oldFile].path(), QStringLiteral("a.c"));
+        QCOMPARE(d.files[moves[0].newFile].path(), QStringLiteral("b.c"));
+        QCOMPARE(moves[0].length, 4);
+        QVERIFY(!moves[0].reindented);
+        const Lines ours = ourMoved(d, moves);
+        QCOMPARE(ours, gitMoved(r, "HEAD"));
+        QVERIFY(ours.contains("a.c:-1") && ours.contains("b.c:+5"));
+        QVERIFY(!ours.contains("a.c:-5"));   // the blank line after it: removed, not moved
+    }
+
+    void reorderedWithinAFile() {
+        test::TestRepo r;
+        r.commit("a", {{"f.c", kFirst + "\n" + kSecond + "\n" + kThird}});
+        r.commit("b", {{"f.c", kThird + "\n" + kSecond + "\n" + kFirst}});
+        DiffResult d;
+        const QList<MovedBlock> moves = movesOf(r, "HEAD", &d);
+        QVERIFY(!moves.isEmpty());
+        for (const MovedBlock &b : moves) QCOMPARE(b.oldFile, b.newFile);
+        QCOMPARE(ourMoved(d, moves), gitMoved(r, "HEAD"));
+    }
+
+    void smallChangesAreNotMoves() {
+        // A lone brace or a short line removed in one place and added in another is not a move.
+        test::TestRepo r;
+        r.commit("a", {{"f.c", "int a;\n}\nint b;\nx = 1;\nint c;\nint d;\nint e;\nint f;\n"}});
+        r.commit("b", {{"f.c", "int a;\nint b;\nint c;\nint d;\nint e;\n}\nx = 1;\nint f;\n"}});
+        DiffResult d;
+        QVERIFY(movesOf(r, "HEAD", &d).isEmpty());
+        QVERIFY(gitMoved(r, "HEAD").isEmpty());
+    }
+
+    void reindentedMove() {
+        // Moved into a block, one level deeper: git's allow-indentation-change finds it too.
+        test::TestRepo r;
+        r.commit("a", {{"f.c", "void setup(void)\n{\n    init_everything(42);\n    load_configuration(\"x\");\n}\n\n"
+                                "void run(void)\n{\n    if (ready) {\n        go();\n    }\n}\n"}});
+        r.commit("b", {{"f.c", "void setup(void)\n{\n}\n\nvoid run(void)\n{\n    if (ready) {\n        go();\n    }\n"
+                                "    if (again) {\n        init_everything(42);\n        load_configuration(\"x\");\n    }\n}\n"}});
+        DiffResult d;
+        const QList<MovedBlock> moves = movesOf(r, "HEAD", &d);
+        QCOMPARE(moves.size(), 1);
+        QCOMPARE(moves[0].length, 2);
+        QVERIFY(moves[0].reindented);
+        QCOMPARE(ourMoved(d, moves), gitMoved(r, "HEAD", {"--color-moved-ws=allow-indentation-change"}));
+        QVERIFY(gitMoved(r, "HEAD").isEmpty());   // git's default needs the lines exactly the same
+    }
+
+    void reindentedInPlaceIsNotAMove() {
+        // Lines whose indentation changed where they are: a change, not a move.
+        test::TestRepo r;
+        r.commit("a", {{"f.c", "void f(void)\n{\n    init_everything(42);\n    load_configuration(\"x\");\n}\n"}});
+        r.commit("b", {{"f.c", "void f(void)\n{\n    if (ok) {\n        init_everything(42);\n        load_configuration(\"x\");\n    }\n}\n"}});
+        QVERIFY(movesOf(r, "HEAD").isEmpty());
+    }
+
+    void blockOrder() {
+        // Two runs moved to the same place one after the other stay two runs.
+        test::TestRepo r;
+        r.commit("a", {{"a.c", kFirst}, {"b.c", kThird}, {"c.c", "int keep;\n"}});
+        r.commit("b", {{"a.c", ""}, {"b.c", ""}, {"c.c", "int keep;\n" + kThird + kFirst}});
+        DiffResult d;
+        const QList<MovedBlock> moves = movesOf(r, "HEAD", &d);
+        QCOMPARE(moves.size(), 2);
+        QCOMPARE(d.files[moves[0].oldFile].path(), QStringLiteral("b.c"));   // in the order of the new place
+        QCOMPARE(d.files[moves[1].oldFile].path(), QStringLiteral("a.c"));
+        QCOMPARE(moves[0].newLine + moves[0].length, moves[1].newLine);
+        QCOMPARE(ourMoved(d, moves), gitMoved(r, "HEAD"));
+    }
+};
+
+QTEST_GUILESS_MAIN(TestMovedLines)
+#include "tst_movedlines.moc"
