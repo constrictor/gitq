@@ -37,7 +37,8 @@ gitq fills the gap with a fast, focused history browser that:
 4. **Everyday operations.** Create branches and tags, check out, cherry-pick, revert, reset, write
    patches, and compare arbitrary commits, all from context menus; find and recover commits lost
    to a reset, an amend or a rebase through the reflog; compare two versions of a branch (before
-   and after a rebase) commit by commit, as `git range-diff` does.
+   and after a rebase) commit by commit, as `git range-diff` does; review a branch file by file,
+   marking each file viewed, entirely locally.
 5. **Commit preparation.** Stage, unstage and discard whole files or single hunks, delete new
    files, and commit (or amend) the staged changes with a message written while reviewing them,
    without leaving the history view.
@@ -144,7 +145,7 @@ and scrolling the diff leaves the selection alone.
   copy commit reference, write commit to file, cherry-pick, revert, reset (soft/mixed/hard),
   mark/return to mark/compare with mark, find common descendant.
 - Branch label menu: checkout, rename, remove, copy name, show the branch's reflog, compare with the
-  previous version, compare with the upstream.
+  previous version, compare with the upstream, review the branch.
 - File menu: highlight commits touching the file, external diff, blame at the parent or at this
   commit, copy path.
 - Diff menu: show the origin of a line, blame a line.
@@ -165,6 +166,16 @@ and scrolling the diff leaves the selection alone.
   normalized form (metadata, indented message, `## path ##` sections, `@@` lines without line
   numbers), unified or side by side. Either commit of a pair can be shown in the commit list.
   The window compares again when the branch moves.
+- Review window (File ▸ Review branch, F6, or a branch label's menu): the changes a branch makes
+  since it left its base branch (the diff from their merge base to the branch; the base is
+  origin's default branch, else main, master, trunk or develop, or one the user picks, remembered
+  per branch). Each file has a *Viewed* checkbox, in the file list and in its header bar in the
+  diff; the file list shows the progress, viewed files can be hidden from the diff, and a button
+  goes to the next file not viewed. The marks are saved in `.git/gitq/reviews.json` with a
+  fingerprint of each file's changes (its hunks without their line numbers, or a binary file's
+  blobs): when the branch moves, a file whose changes differ from the ones viewed is unchecked and
+  marked as changed since viewed, while a rebase that leaves them as they were keeps the mark.
+  Nothing leaves the repository.
 
 ### 6.7 Commit preparation
 
@@ -210,12 +221,12 @@ Specified in detail in [COMMIT_PREPARATION.md](COMMIT_PREPARATION.md).
 ```
 src/git/     git layer, no widgets: repository access, revision-argument parsing, streaming log
              loader, diff engine, operations, search, blame, nearby-reference computation, reflogs,
-             range diffs (libgit2);
+             range diffs, branch reviews (libgit2);
              the git program runner and commit preparation (staging, discarding, committing)
 src/graph/   incremental graph lane layout with long-edge elision
 src/model/   Qt item models for the commit list (with graph) and the file list
-src/ui/      main window, panes, delegates, diff view, commit pane, dialogs, blame, reflog and
-             compare-versions windows
+src/ui/      main window, panes, delegates, diff view, commit pane, dialogs, blame, reflog,
+             compare-versions and review windows
 tests/       Qt Test suites; fixtures are created with the git CLI and results compared with git
 ```
 

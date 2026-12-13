@@ -207,6 +207,23 @@ can be chosen at the top: the upstream and the positions in the branch's reflog.
 - A double click (or the context menu) shows the old or the new commit in the commit list, labelled
   like `topic@{1}~2` when the view doesn't contain it.
 
+## Reviewing a branch
+
+File ▸ Review branch (F6), or *Review this branch* in a branch label's menu, opens the changes the
+branch makes since it left its base: the diff from the merge base of the two to the branch, so that
+what the base got meanwhile stays out. The base is picked for you (origin's default branch, else
+`main`, `master`, `trunk` or `develop`) and can be changed at the top; it is remembered per branch.
+
+- Each file has a *Viewed* checkbox, in the file list and at the right end of its header bar in the
+  diff (Space checks the file chosen in the list). Above the list, *3 of 7 files viewed* and a bar
+  show how far you are; viewed files are dimmed, *Hide viewed files* leaves them out of the diff,
+  and *Next unviewed* (N) goes to the next file still to read.
+- The marks are kept in `.git/gitq/reviews.json`, with what each file's changes were when you
+  checked it. When the branch moves (a new commit, an amend), a file whose changes are not the ones
+  you viewed is unchecked again and its box shows a dot: changed since viewed. A rebase that leaves
+  a file's changes as they were keeps its mark, even though its line numbers moved.
+- Everything stays local: no hosting service is involved, nothing is pushed.
+
 ## Differences from gitk
 
 - Blame opens a built-in blame window instead of launching `git gui blame`.
@@ -224,13 +241,13 @@ can be chosen at the top: the upstream and the positions in the branch's reflog.
 
 ```
 src/git/     git layer (no widgets): Repository, RevArgs, LogLoader, DiffEngine, Ops, Search,
-             Blame, NearbyRefs, Reflog, RangeDiff (libgit2); MovedLines (moved code in a diff); GitCli (runs git), Staging (stage / unstage / discard
+             Blame, NearbyRefs, Reflog, RangeDiff, Review (libgit2); MovedLines (moved code in a diff); GitCli (runs git), Staging (stage / unstage / discard
              files and hunks, commit)
 src/graph/   GraphLayout: incremental lane assignment with long-edge elision
 src/model/   CommitModel (list + graph), FileListModel
 src/ui/      MainWindow (tabs, menus, panes), RepoTab (one repository's views and commands), WelcomePage,
              GraphDelegate, BranchPicker, DiffView, CommitPane, dialogs, BlameWindow, ReflogWindow,
-             RangeDiffWindow
+             RangeDiffWindow, ReviewWindow
 tests/       Qt Test suites; fixtures are built with the git CLI and compared with git's output.
              bench_load / bench_diff are manual benchmarks.
 ```

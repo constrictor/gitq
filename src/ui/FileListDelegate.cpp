@@ -31,11 +31,23 @@ QRectF FileListDelegate::buttonRect(const QStyleOptionViewItem &opt, const QMode
     return QRectF(r.right() - w, r.center().y() + 0.5 - h / 2, w, h);
 }
 
+QRectF FileListDelegate::checkRect(const QStyleOptionViewItem &opt, const QModelIndex &idx) {
+    if (!idx.data(FileListModel::ViewedRole).isValid()) return {};
+    const QRect r = opt.rect.adjusted(4, 0, -6, 0);
+    const double s = qRound(QFontMetricsF(opt.font).height() * 0.8);
+    return QRectF(r.left() + 1, r.center().y() + 0.5 - s / 2, s, s);
+}
+
 bool FileListDelegate::editorEvent(QEvent *e, QAbstractItemModel *model, const QStyleOptionViewItem &opt,
                                    const QModelIndex &idx) {
     if (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseButtonRelease ||
         e->type() == QEvent::MouseButtonDblClick) {
         auto *me = static_cast<QMouseEvent *>(e);
+        const QRectF c = checkRect(opt, idx);
+        if (me->button() == Qt::LeftButton && !c.isNull() && c.adjusted(-3, -3, 3, 3).contains(me->position())) {
+            if (e->type() == QEvent::MouseButtonRelease) emit viewedClicked(idx);
+            return true;   // the click doesn't select the row
+        }
         const QRectF b = buttonRect(opt, idx);
         if (me->button() == Qt::LeftButton && !b.isNull() && b.contains(me->position())) {
             if (e->type() == QEvent::MouseButtonRelease && !m_busy) emit rowActionClicked(idx);
@@ -122,6 +134,37 @@ void FileListDelegate::paint(QPainter *p, const QStyleOptionViewItem &optIn, con
         return;
     }
 
+    // Reviewing: the "Viewed" checkbox; a viewed file's name is dimmed.
+    const QVariant viewedState = idx.data(FileListModel::ViewedRole);
+    const bool viewed = viewedState.toInt() == 1;
+    if (const QRectF c = checkRect(opt, idx); !c.isNull()) {
+        const QColor accent = Settings::instance().diffHunkColor;
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing, true);
+        p->setPen(QPen(viewed ? (selected ? fg : accent) : dim, 1.2));
+        p->setBrush(viewed ? (selected ? fg : accent) : bg);
+        p->drawRoundedRect(c.adjusted(0.5, 0.5, -0.5, -0.5), 2, 2);
+        if (viewed) {
+            const QColor tickColor = selected || Settings::darkTheme() ? bg : QColor(Qt::white);
+            QPen tick(tickColor, qMax(1.5, c.width() / 7));
+            tick.setCapStyle(Qt::RoundCap);
+            tick.setJoinStyle(Qt::RoundJoin);
+            p->setPen(tick);
+            p->setBrush(Qt::NoBrush);
+            const double s = c.width();
+            const QPointF pts[3] = {c.topLeft() + QPointF(s * 0.22, s * 0.52), c.topLeft() + QPointF(s * 0.43, s * 0.72),
+                                    c.topLeft() + QPointF(s * 0.78, s * 0.3)};
+            p->drawPolyline(pts, 3);
+        } else if (viewedState.toInt() == 2) {
+            // Viewed before, changed since.
+            p->setPen(Qt::NoPen);
+            p->setBrush(selected ? fg : accent);
+            p->drawEllipse(c.center(), c.width() * 0.2, c.width() * 0.2);
+        }
+        p->restore();
+        x = c.right() + 7;
+    }
+
     // Status badge (changes).
     const QString status = idx.data(FileListModel::StatusRole).toString();
     if (!status.isEmpty()) {
@@ -175,9 +218,9 @@ void FileListDelegate::paint(QPainter *p, const QStyleOptionViewItem &optIn, con
             dir = fm.elidedText(dir, Qt::ElideLeft, avail - fw);
         }
         const double dw = fm.horizontalAdvance(dir);
-        p->setPen(dim);
+        p->setPen(viewed ? Settings::mix(dim, bg, 0.3) : dim);
         p->drawText(QRectF(x, r.top(), dw + 1, r.height()), Qt::AlignVCenter, dir);
-        p->setPen(fg);
+        p->setPen(viewed ? dim : fg);
         p->drawText(QRectF(x + dw, r.top(), avail - dw, r.height()), Qt::AlignVCenter, file);
     }
     p->restore();

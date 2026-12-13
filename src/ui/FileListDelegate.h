@@ -24,6 +24,8 @@ public:
 signals:
     // The row button of the file or folder row `idx` was clicked.
     void rowActionClicked(const QModelIndex &idx);
+    // Reviewing: the "Viewed" checkbox of the file row `idx` was clicked.
+    void viewedClicked(const QModelIndex &idx);
 
 protected:
     bool editorEvent(QEvent *e, QAbstractItemModel *model, const QStyleOptionViewItem &opt,
@@ -32,6 +34,10 @@ protected:
 private:
     // Where the row's button is (null if the row has none).
     QRectF buttonRect(const QStyleOptionViewItem &opt, const QModelIndex &idx) const;
+public:
+    // Where the row's "Viewed" checkbox is, at its left end (null if the row has none).
+    static QRectF checkRect(const QStyleOptionViewItem &opt, const QModelIndex &idx);
+private:
     QString buttonText() const;
     // Paints the row button on the row under the mouse; returns where the content to its left must end.
     double paintButton(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &idx, const QColor &fg,

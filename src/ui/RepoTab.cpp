@@ -16,6 +16,7 @@
 #include "ui/Glyphs.h"
 #include "ui/GraphDelegate.h"
 #include "ui/RangeDiffWindow.h"
+#include "ui/ReviewWindow.h"
 #include "ui/ReflogWindow.h"
 #include "ui/ViewDialog.h"
 
@@ -770,6 +771,7 @@ void RepoTab::startLoad(bool keepSelection) {
     m_model->setRefs(modelRefs(), Settings::instance().hideRemotes);
     if (m_reflogWindow) m_reflogWindow->refresh(m_refs);
     if (m_rangeDiffWindow) m_rangeDiffWindow->setRefs(m_refs);
+    if (m_reviewWindow) m_reviewWindow->setRefs(m_refs);
     m_pendingSelect.reset();
     if (keepSelection && m_hasSelection) m_pendingSelect = m_selected;
     m_reloadKeep.reset();
@@ -851,6 +853,7 @@ void RepoTab::rereadRefs() {
     m_list->viewport()->update();
     if (m_reflogWindow) m_reflogWindow->refresh(m_refs);
     if (m_rangeDiffWindow) m_rangeDiffWindow->setRefs(m_refs);
+    if (m_reviewWindow) m_reviewWindow->setRefs(m_refs);
 }
 
 RefSet RepoTab::modelRefs() const {
@@ -1859,6 +1862,7 @@ void RepoTab::refMenu(int, const RefInfo &ref, const QPoint &pos) {
                     menu.addAction(tr("Compare with %1").arg(u.name), this,
                                    [this, ref, u] { compareVersions(ref.fullName, u.commit, u.name); });
         }
+        menu.addAction(tr("Review this branch"), this, [this, ref] { reviewBranch(ref.fullName); });
     }
     menu.addSeparator();
     menu.addAction(tr("Check out this branch"), this, [this, ref] { checkoutBranch(ref); });
@@ -2725,6 +2729,27 @@ void RepoTab::compareVersions(const QString &ref, const Oid &oldTip, const QStri
 }
 
 RangeDiffWindow *RepoTab::rangeDiffWindow() const { return m_rangeDiffWindow; }
+
+void RepoTab::reviewBranch(const QString &refIn) {
+    // By default the branch the list shows, else the one checked out.
+    QString ref = refIn;
+    if (ref.isEmpty()) {
+        if (m_branch.startsWith(QLatin1String("refs/heads/")) || m_branch.startsWith(QLatin1String("refs/remotes/")))
+            ref = m_branch;
+        else if (!m_refs.headBranch.isEmpty())
+            ref = QStringLiteral("refs/heads/") + m_refs.headBranch;
+        else
+            ref = QStringLiteral("HEAD");
+    }
+    if (!m_reviewWindow) m_reviewWindow = new ReviewWindow(m_repoPath, m_refs, this);
+    m_reviewWindow->setRefs(m_refs);
+    m_reviewWindow->review(ref);
+    m_reviewWindow->show();
+    m_reviewWindow->raise();
+    m_reviewWindow->activateWindow();
+}
+
+ReviewWindow *RepoTab::reviewWindow() const { return m_reviewWindow; }
 
 void RepoTab::showFromReflog(const Oid &id, const QString &label) {
     if (m_model->rowOf(id) >= 0) {

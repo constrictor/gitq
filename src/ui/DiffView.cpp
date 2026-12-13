@@ -1126,6 +1126,12 @@ bool DiffView::viewportEvent(QEvent *e) {
             case DiscardAction: tip = b->hunk >= 0 ? tr("Revert this hunk in the work tree") : tr("Revert the file in the work tree to the index"); break;
             case DeleteAction: tip = tr("Delete this untracked file"); break;
             case CopyPathButton: tip = tr("Copy the path %1").arg(b->path); break;
+            case ViewedButton:
+                tip = m_viewed.value(b->path) == Viewed ? tr("You have viewed this file: click to mark it unviewed")
+                      : m_viewed.value(b->path) == ChangedSinceViewed
+                          ? tr("Changed since you viewed it: click to mark it viewed again")
+                          : tr("Mark this file viewed once you have read its changes");
+                break;
             case ImageModeButton:
                 tip = b->hunk == ImageSideBySide ? tr("The old and the new version side by side")
                       : b->hunk == ImageOnionSkin ? tr("The new version over the old one: drag the slider to fade from one to the other")
@@ -2525,11 +2531,39 @@ QRectF DiffView::imageSlider(int image) const {
 
 QList<DiffView::Button> DiffView::headerButtons(const QRectF &r, const FileHeader &h) const {
     QList<Button> out;
+    double right = r.right() - 10;
+    if (!h.path.isEmpty() && m_viewed.contains(h.path)) {
+        // The "Viewed" checkbox, at the right end.
+        const QFontMetricsF fm(buttonFont(), viewport());
+        const double height = qMin(r.height() - 8, fm.height() + 6);
+        const double w = height + fm.horizontalAdvance(tr("Viewed")) + 14;
+        out.append({QRectF(right - w, r.center().y() - height / 2, w, height), h.path, -1, ViewedButton});
+        right -= w + 10;
+    }
     if (!h.actions) return out;
-    const double right = r.right() - 10;
     for (const auto &[a, rect] : layoutButtons(viewport(), h.actions, false, right, r.center().y(), r.height() - 8))
         out.append({rect, h.path, -1, a});
     return out;
+}
+
+void DiffView::setViewedFiles(const QHash<QString, int> &states) {
+    if (states == m_viewed) return;
+    m_viewed = states;
+    viewport()->update();
+}
+
+QRectF DiffView::viewedButton(const QString &path) const {
+    FileHeader h;
+    const QRectF sticky = stickyHeader(&h);
+    auto find = [&](const QList<Button> &list) {
+        for (const Button &b : list)
+            if (b.action == ViewedButton && b.path == path) return b.rect;
+        return QRectF();
+    };
+    if (!sticky.isNull() && h.path == path) return find(headerButtons(sticky, h));
+    for (const Button &b : visibleButtons())
+        if (b.action == ViewedButton && b.path == path && (sticky.isNull() || !sticky.intersects(b.rect))) return b.rect;
+    return {};
 }
 
 QList<DiffView::Button> DiffView::hunkButtons(const QRectF &r, const QString &path, int hunk, int actions) const {
@@ -2586,9 +2620,7 @@ QRectF DiffView::copyPathButton(const QString &path) const {
 std::optional<DiffView::Button> DiffView::buttonAt(const QPointF &pos) const {
     // While a staging operation runs only the copy buttons act.
     auto active = [this](const Button &b) -> std::optional<Button> {
-        if (m_actionsBusy && b.action != CopyPathButton && b.action != MoveFromLink && b.action != MoveToLink &&
-            b.action != ImageModeButton)
-            return std::nullopt;
+        if (m_actionsBusy && !alwaysActive(b.action)) return std::nullopt;
         return b;
     };
     FileHeader h;
@@ -2625,9 +2657,7 @@ void DiffView::clearActionsBusy() {
 }
 
 bool DiffView::hiddenWhileBusy(const Button &b) const {
-    if (!m_actionsBusy || b.action == CopyPathButton || b.action == MoveFromLink || b.action == MoveToLink ||
-        b.action == ImageModeButton)
-        return false;
+    if (!m_actionsBusy || alwaysActive(b.action)) return false;
     return m_busyFiles.contains(b.path) || (b.hunk >= 0 && b.hunk == m_busyHunk && b.path == m_busyHunkFile);
 }
 
@@ -2657,6 +2687,43 @@ void DiffView::paintButton(QPainter *p, const Button &b, const QColor &base) con
         p->setFont(f);
         p->setPen(movedColor(b.action == MoveToLink));
         p->drawText(b.rect, Qt::AlignCenter, moveLinkText(b.hunk, b.action == MoveToLink));
+        p->restore();
+        return;
+    }
+    if (b.action == ViewedButton) {
+        // A checkbox and its label, on a pill that is tinted once the file is viewed.
+        const int state = m_viewed.value(b.path, NotViewed);
+        const bool viewed = state == Viewed;
+        const QColor accent = st.diffHunkColor;
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing, true);
+        const QRectF r = b.rect.adjusted(0.5, 0.5, -0.5, -0.5);
+        p->setPen(Settings::mix(base, viewed ? accent : st.fgColor, hover ? 0.6 : 0.3));
+        p->setBrush(viewed ? Settings::mix(base, accent, hover ? 0.3 : 0.2) : hover ? Settings::mix(base, st.fgColor, 0.08) : base);
+        p->drawRoundedRect(r, r.height() * 0.3, r.height() * 0.3);
+        const double s = qRound(b.rect.height() * 0.55);
+        const QRectF box(b.rect.left() + 7, b.rect.center().y() - s / 2, s, s);
+        p->setPen(QPen(viewed ? accent : Settings::mix(st.fgColor, base, 0.4), 1.2));
+        p->setBrush(viewed ? accent : st.bgColor);
+        p->drawRoundedRect(box, 2, 2);
+        if (viewed) {
+            QPen tick(Settings::darkTheme() ? st.bgColor : QColor(Qt::white), qMax(1.5, s / 7));
+            tick.setCapStyle(Qt::RoundCap);
+            tick.setJoinStyle(Qt::RoundJoin);
+            p->setPen(tick);
+            p->setBrush(Qt::NoBrush);
+            const QPointF pts[3] = {box.topLeft() + QPointF(s * 0.22, s * 0.52), box.topLeft() + QPointF(s * 0.43, s * 0.72),
+                                    box.topLeft() + QPointF(s * 0.78, s * 0.3)};
+            p->drawPolyline(pts, 3);
+        } else if (state == ChangedSinceViewed) {
+            // Viewed before, changed since: a dot.
+            p->setPen(Qt::NoPen);
+            p->setBrush(accent);
+            p->drawEllipse(box.center(), s * 0.2, s * 0.2);
+        }
+        p->setFont(buttonFont());
+        p->setPen(st.fgColor);
+        p->drawText(b.rect.adjusted(box.right() - b.rect.left() + 5, 0, 0, 0), Qt::AlignVCenter, tr("Viewed"));
         p->restore();
         return;
     }
@@ -2733,6 +2800,8 @@ void DiffView::mouseReleaseEvent(QMouseEvent *e) {
                 goToMoveEnd(b->hunk, b->action == MoveToLink);
             } else if (b->action == ImageModeButton) {
                 setImageMode(b->hunk);
+            } else if (b->action == ViewedButton) {
+                emit viewedToggled(b->path, m_viewed.value(b->path) != Viewed);
             } else if (b->hunk >= 0) {
                 emit hunkActionRequested(b->path, b->hunk, b->action);
             } else {

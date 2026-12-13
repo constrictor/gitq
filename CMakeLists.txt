@@ -42,6 +42,7 @@ add_library(gitq_core STATIC
   src/git/Reflog.h src/git/Reflog.cpp
   src/git/RangeDiff.h src/git/RangeDiff.cpp
   src/git/MovedLines.h src/git/MovedLines.cpp
+  src/git/Review.h src/git/Review.cpp
   src/graph/GraphLayout.h src/graph/GraphLayout.cpp
   src/model/CommitModel.h src/model/CommitModel.cpp
   src/model/FileListModel.h src/model/FileListModel.cpp
@@ -83,6 +84,7 @@ add_library(gitq_ui STATIC
   src/ui/BlameWindow.h src/ui/BlameWindow.cpp
   src/ui/ReflogWindow.h src/ui/ReflogWindow.cpp
   src/ui/RangeDiffWindow.h src/ui/RangeDiffWindow.cpp
+  src/ui/ReviewWindow.h src/ui/ReviewWindow.cpp
   src/ui/CommitPane.h src/ui/CommitPane.cpp
   src/ui/BusyOverlay.h src/ui/BusyOverlay.cpp
   src/ui/Theme.h src/ui/Theme.cpp

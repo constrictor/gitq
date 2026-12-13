@@ -231,7 +231,14 @@ QVariant FileListModel::data(const QModelIndex &idx, int role) const {
         if (folder) return n->folder;
         return n->kind == Node::Comments ? tr("Comments") : e.path;
     case NameRole: return n->name;
-    case Qt::ToolTipRole: return folder ? n->folder : e.path;
+    case Qt::ToolTipRole:
+        if (folder) return n->folder;
+        if (m_reviewing && n->kind == Node::File) {
+            const int v = m_viewed.value(e.path, 0);
+            if (v == 1) return tr("%1\nViewed").arg(e.path);
+            if (v == 2) return tr("%1\nChanged since you viewed it").arg(e.path);
+        }
+        return e.path;
     case PathRole: return e.path;
     case IsCommentsRole: return n->kind == Node::Comments;
     case IsFolderRole: return folder;
@@ -242,6 +249,9 @@ QVariant FileListModel::data(const QModelIndex &idx, int role) const {
     case AddedRole: return e.added;
     case RemovedRole: return e.removed;
     case BinaryRole: return e.binary;
+    case ViewedRole:
+        if (!m_reviewing || n->kind != Node::File) return {};
+        return m_viewed.value(e.path, 0);
     case Qt::FontRole:
         if (!e.path.isEmpty() && m_highlighted.contains(e.path)) {
             QFont f;
@@ -251,6 +261,18 @@ QVariant FileListModel::data(const QModelIndex &idx, int role) const {
         break;
     }
     return {};
+}
+
+void FileListModel::setReviewing(bool on) {
+    if (on == m_reviewing) return;
+    m_reviewing = on;
+    rebuild();
+}
+
+void FileListModel::setViewed(const QHash<QString, int> &states) {
+    if (states == m_viewed) return;
+    m_viewed = states;
+    for (const QModelIndex &idx : allIndexes()) emit dataChanged(idx, idx, {ViewedRole, Qt::ToolTipRole});
 }
 
 } // namespace gitq

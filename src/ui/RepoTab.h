@@ -49,6 +49,7 @@ class CommitModel;
 class GraphDelegate;
 class RangeDiffWindow;
 class ReflogWindow;
+class ReviewWindow;
 
 class RepoTab : public QWidget {
     Q_OBJECT
@@ -88,6 +89,10 @@ public:
     // range-diff: `oldTip` named `oldLabel`, or with a null `oldTip` its previous position.
     void compareVersions(const QString &ref, const Oid &oldTip = {}, const QString &oldLabel = {});
     RangeDiffWindow *rangeDiffWindow() const;
+    // The review window, reviewing `ref` (a full ref name; empty: the branch the list shows, else
+    // the one checked out): the changes it makes since it left its base, file by file.
+    void reviewBranch(const QString &ref = {});
+    ReviewWindow *reviewWindow() const;
     void startGitGui();
     const QList<ViewDef> &views() const { return m_views; }
     int currentView() const { return m_currentView; }
@@ -308,6 +313,7 @@ private:
     QList<ExtraTip> m_extraTips;
     QPointer<ReflogWindow> m_reflogWindow;
     QPointer<RangeDiffWindow> m_rangeDiffWindow;
+    QPointer<ReviewWindow> m_reviewWindow;
     LogOptions m_opts;
     QElapsedTimer m_loadTimer;
 

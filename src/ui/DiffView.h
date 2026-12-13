@@ -141,6 +141,12 @@ public:
     // The button after the path in the header bar of the file at `path` that copies the path, in
     // viewport coordinates (the sticky header's when it covers the file's own bar); null if not shown.
     QRectF copyPathButton(const QString &path) const;
+    // Reviewing: the header bar of each file of `states` (path -> ViewedState) gets a "Viewed"
+    // checkbox; clicking it emits viewedToggled().
+    enum ViewedState { NotViewed, Viewed, ChangedSinceViewed };
+    void setViewedFiles(const QHash<QString, int> &states);
+    // Where the "Viewed" checkbox of `path` is, if its header bar is visible (null otherwise).
+    QRectF viewedButton(const QString &path) const;
 
     // Diff-pane search (gitk's "Search" field).
     void setSearchText(const QString &text);
@@ -167,6 +173,8 @@ signals:
     // Open the submodule at `path` in a tab, at `commit` (null: the commit it was changed to).
     void submoduleOpenRequested(const QString &path, const gitq::Oid &commit);
     void fileAtTopChanged(const QString &path);
+    // The "Viewed" checkbox of `path` was clicked: it is to be `viewed` now.
+    void viewedToggled(const QString &path, bool viewed);
     void diffContextMenu(const gitq::DiffLineInfo &info, const QPoint &globalPos);
     void statusMessage(const QString &text, int timeout);
     // A button of a file header bar / of a hunk was clicked (Action).
@@ -229,6 +237,12 @@ private:
     static constexpr int MoveToLink = 0x400;
     // Button::action of an image comparison's mode buttons (Button::hunk: the ImageMode).
     static constexpr int ImageModeButton = 0x800;
+    static constexpr int ViewedButton = 0x1000;     // a file's "Viewed" checkbox
+    // Buttons that act (and show) while a staging operation runs.
+    static bool alwaysActive(int action) {
+        return action == CopyPathButton || action == MoveFromLink || action == MoveToLink || action == ImageModeButton ||
+               action == ViewedButton;
+    }
     // An image file's two versions, shown above its diff.
     struct ImageDiff {
         QString path;
@@ -379,6 +393,7 @@ private:
     QHash<int, int> m_imageBlocks;          // block number -> index into m_images
     int m_imageMode = ImageSideBySide;
     double m_onion = 0.5, m_swipe = 0.5;
+    QHash<QString, int> m_viewed;           // setViewedFiles()
     int m_dragImage = -1;                   // the image whose slider / divider is being dragged
     QStringList m_pending;                  // body lines not yet inserted
     QMap<int, FileHeader> m_fileStarts;     // block number of each file's header

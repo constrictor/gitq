@@ -29,6 +29,7 @@ public:
         IsSubmoduleRole,
         ExpandableRole,   // a submodule whose file changes can be shown
         FolderPathRole,   // a folder node's path
+        ViewedRole,       // reviewing: a file's DiffView::ViewedState (none when not reviewing)
     };
 
     enum Mode { Flat, Grouped, Tree };
@@ -50,6 +51,9 @@ public:
     void setMode(Mode m);
     Mode mode() const { return m_mode; }
     void setHighlightedPaths(const QSet<QString> &paths);
+    // Reviewing: each file's state (path -> DiffView::ViewedState; files not in it are not viewed).
+    void setReviewing(bool on);
+    void setViewed(const QHash<QString, int> &states);
 
     QModelIndex indexOfPath(const QString &path) const;      // a file or submodule
     QModelIndex indexOfFolder(const QString &path) const;    // a folder node
@@ -78,6 +82,8 @@ private:
     std::unique_ptr<Node> m_root;
     QHash<QString, Node *> m_byPath, m_byFolder;
     QSet<QString> m_highlighted;
+    bool m_reviewing = false;
+    QHash<QString, int> m_viewed;
 };
 
 } // namespace gitq

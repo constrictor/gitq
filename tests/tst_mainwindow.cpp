@@ -14,6 +14,7 @@
 #include "ui/PrefsDialog.h"
 #include "ui/RangeDiffWindow.h"
 #include "ui/ReflogWindow.h"
+#include "ui/ReviewWindow.h"
 #include "ui/RepoTab.h"
 #include "ui/ViewDialog.h"
 
@@ -1642,6 +1643,131 @@ private slots:
         child<QToolButton>(&w, "viewSplit")->click();
         QTRY_VERIFY(!view->imageModeButton(0, DiffView::ImageSwipe).isNull());
         child<QToolButton>(&w, "viewUnified")->click();
+        w.close();
+    }
+
+    void reviewBranch() {
+        // topic changes a.c and adds b.c; master moves on meanwhile (m.c), which the review leaves out.
+        test::TestRepo r;
+        r.commit("Base", {{"a.c", textLines("a", 30)}, {"m.c", "m\n"}});
+        r.git({"checkout", "-q", "-b", "topic"});
+        r.commit("Change a", {{"a.c", textLines("a", 30).replace("a 20\n", "a twenty\n")}});
+        r.commit("Add b", {{"b.c", textLines("b", 5)}});
+        r.git({"checkout", "-q", "master"});
+        r.commit("Master moves on", {{"m.c", "m2\n"}});
+        r.git({"checkout", "-q", "topic"});
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+
+        // The branch label's menu starts the review.
+        RefInfo topic;
+        topic.kind = RefInfo::LocalBranch;
+        topic.fullName = QStringLiteral("refs/heads/topic");
+        topic.name = QStringLiteral("topic");
+        topic.commit = Oid::fromHex(r.rev("topic"));
+        QTimer::singleShot(100, this, [] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            if (!menu) return;
+            for (QAction *a : menu->actions())
+                if (a->text() == QStringLiteral("Review this branch")) menu->setActiveAction(a);
+            QTest::keyClick(menu, Qt::Key_Return);
+        });
+        emit child<CommitListView>(&w, "commitList")->refContextMenu(0, topic, w.mapToGlobal(QPoint(200, 200)));
+        auto *win = w.findChild<ReviewWindow *>(QStringLiteral("reviewWindow"));
+        QVERIFY(win);
+        QVERIFY(win->isVisible());
+        QCOMPARE(win->topic(), QStringLiteral("refs/heads/topic"));
+        QCOMPARE(win->base(), QStringLiteral("refs/heads/master"));   // picked: there is nothing else
+        QTRY_VERIFY(!win->isComputing() && win->files() == QStringList({"a.c", "b.c"}));
+        auto *view = child<DiffView>(win, "reviewDiff");
+        auto *files = child<QTreeView>(win, "reviewFiles");
+        auto *progress = child<QLabel>(win, "reviewProgress");
+        QCOMPARE(view->files(), QStringList({"a.c", "b.c"}));
+        QVERIFY(view->toPlainText().contains(QStringLiteral("2 commits")));
+        QVERIFY(view->toPlainText().contains(QStringLiteral("Add b")));
+        QCOMPARE(progress->text(), QStringLiteral("0 of 2 files viewed"));
+        QCOMPARE(child<QComboBox>(win, "reviewBase")->currentText(), QStringLiteral("master"));
+
+        // The checkbox in a.c's header bar marks it viewed.
+        view->scrollToFile(QStringLiteral("a.c"));
+        QTRY_VERIFY(!view->viewedButton(QStringLiteral("a.c")).isNull());
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->viewedButton(QStringLiteral("a.c")).center().toPoint());
+        QCOMPARE(win->viewState(QStringLiteral("a.c")), int(DiffView::Viewed));
+        QCOMPARE(files->model()->index(0, 0).data(FileListModel::ViewedRole).toInt(), int(DiffView::Viewed));
+        QCOMPARE(progress->text(), QStringLiteral("1 of 2 files viewed"));
+        QVERIFY(QFile::exists(r.path() + "/.git/gitq/reviews.json"));
+        shot(win, QStringLiteral("review"));
+
+        // The one in the file list marks b.c.
+        const QModelIndex bIdx = files->model()->index(1, 0);
+        QStyleOptionViewItem opt;
+        opt.rect = files->visualRect(bIdx);
+        opt.font = files->font();
+        const QRectF box = FileListDelegate::checkRect(opt, bIdx);
+        QVERIFY(!box.isNull());
+        QTest::mouseClick(files->viewport(), Qt::LeftButton, {}, box.center().toPoint());
+        QCOMPARE(win->viewState(QStringLiteral("b.c")), int(DiffView::Viewed));
+        QCOMPARE(progress->text(), QStringLiteral("All 2 files viewed"));
+        QVERIFY(!child<QPushButton>(win, "reviewNext")->isEnabled());
+        // Space in the list unmarks the current file.
+        files->setFocus();
+        files->setCurrentIndex(bIdx);
+        QTest::keyClick(files, Qt::Key_Space);
+        QCOMPARE(win->viewState(QStringLiteral("b.c")), int(DiffView::NotViewed));
+        QVERIFY(child<QPushButton>(win, "reviewNext")->isEnabled());
+
+        // Hiding the viewed files leaves a.c out of the diff.
+        child<QCheckBox>(win, "reviewHideViewed")->setChecked(true);
+        QCOMPARE(view->files(), QStringList({"b.c"}));
+        // Choosing it in the list shows it anyway.
+        files->setCurrentIndex(files->model()->index(0, 0));
+        QCOMPARE(view->files(), QStringList({"a.c", "b.c"}));
+        child<QCheckBox>(win, "reviewHideViewed")->setChecked(false);
+
+        // Next unviewed: b.c.
+        files->setCurrentIndex(files->model()->index(0, 0));
+        QTest::mouseClick(child<QPushButton>(win, "reviewNext"), Qt::LeftButton);
+        QCOMPARE(files->currentIndex().data(FileListModel::PathRole).toString(), QStringLiteral("b.c"));
+        win->setViewed(QStringLiteral("b.c"), true);
+
+        // The branch is rebased onto master: the changes are the same, the marks stay.
+        r.m_tick++;
+        r.git({"rebase", "-q", "master"});
+        w.currentTab()->startLoad(true);
+        QTRY_VERIFY(!win->isComputing() && win->viewedCount() == 2 && view->toPlainText().contains(r.rev("master").left(10)));
+        QCOMPARE(win->files(), QStringList({"a.c", "b.c"}));
+
+        // A new commit changes a.c: it is unchecked, marked changed since it was viewed.
+        r.commit("Change a again", {{"a.c", textLines("a", 30).replace("a 20\n", "a twenty\n").replace("a 3\n", "a three\n")}});
+        w.currentTab()->startLoad(true);
+        QTRY_COMPARE(win->viewState(QStringLiteral("a.c")), int(DiffView::ChangedSinceViewed));
+        QCOMPARE(win->viewState(QStringLiteral("b.c")), int(DiffView::Viewed));
+        QCOMPARE(progress->text(), QStringLiteral("1 of 2 files viewed, 1 changed since viewed"));
+        view->scrollToFile(QStringLiteral("a.c"));
+        shot(win, QStringLiteral("review-changed"));
+
+        // Closed and opened again (as a new window): the marks were kept.
+        win->close();
+        QTRY_VERIFY(!w.currentTab()->reviewWindow());
+        w.currentTab()->reviewBranch();   // the branch checked out
+        win = w.currentTab()->reviewWindow();
+        QVERIFY(win);
+        QCOMPARE(win->topic(), QStringLiteral("refs/heads/topic"));
+        QTRY_VERIFY(!win->isComputing() && win->files().size() == 2);
+        QCOMPARE(win->viewState(QStringLiteral("b.c")), int(DiffView::Viewed));
+        QCOMPARE(win->viewState(QStringLiteral("a.c")), int(DiffView::ChangedSinceViewed));
+
+        // Another base: compared with what master was at first, master's own change shows too.
+        r.git({"branch", "old-master", "master~1"});
+        w.currentTab()->startLoad(true);
+        auto *base = child<QComboBox>(win, "reviewBase");
+        QTRY_VERIFY(base->findText(QStringLiteral("old-master")) >= 0);
+        base->setCurrentIndex(base->findText(QStringLiteral("old-master")));
+        QTRY_VERIFY(!win->isComputing() && win->files() == QStringList({"a.c", "b.c", "m.c"}));
+        QCOMPARE(win->base(), QStringLiteral("refs/heads/old-master"));
+        win->close();
         w.close();
     }
 
