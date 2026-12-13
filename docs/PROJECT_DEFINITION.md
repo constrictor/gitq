@@ -97,6 +97,10 @@ gitq fills the gap with a fast, focused history browser that:
   removed in one place and added in another, within a file or between files, indentation aside
   unless the lines stay where they were) is shown in colours of its own, each run linking to its
   other end. Line diffs only; a preference turns it off.
+- Images (PNG, JPEG, GIF, BMP, WebP, SVG and the other formats Qt reads) are shown instead of
+  "Binary files differ": both versions side by side at the same scale, as an onion skin (the new
+  version over the old one, its opacity on a slider) or with a swipe divider dragged across them.
+  Small images are enlarged with square pixels; SVG keeps its text diff below the pictures.
 - Each file's diff starts with a header bar (status, path, line counts); the bar of the file being
   read sticks to the top, and a button after the path copies it to the clipboard.
 - Search within the diff.

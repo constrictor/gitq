@@ -106,6 +106,12 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   A run must hold at least 20 letters and digits, so a stray `}` doesn't count. Lines that only
   changed their indentation are still found moved, but not when they stay in place (code wrapped in
   a new `if`). Preferences can turn this off.
+  A changed image (PNG, JPEG, GIF, BMP, WebP, SVG...) is shown rather than "Binary files differ":
+  *Side by side* puts both versions next to each other at the same scale, *Onion skin* lays the new
+  one over the old with a slider for its opacity, and *Swipe* shows the old version left of a divider
+  you drag across and the new one right of it. Sizes and formats are in the comparison's tool bar;
+  small images are enlarged with square pixels, and an SVG's text diff follows its pictures. The
+  mode chosen is remembered.
   A strip in the diff's scroll bar marks where the removed, added and moved lines, the files and the
   search hits are.
   A gutter shows old and new line numbers (the result's for merges; one column in Tree mode); clicking

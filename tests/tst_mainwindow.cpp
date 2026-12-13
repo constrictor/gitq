@@ -18,6 +18,9 @@
 #include "ui/ViewDialog.h"
 
 #include <QApplication>
+#include <QBuffer>
+#include <QImageReader>
+#include <QPainter>
 #include <QCheckBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -1553,6 +1556,92 @@ private slots:
         QTRY_VERIFY(diffText(&w).contains(QStringLiteral("compute_something")));
         QVERIFY(view->moves().isEmpty());
         Settings::instance().markMoved = true;
+        w.close();
+    }
+
+    void imageDiff() {
+        auto png = [](QSize size, QColor bg, QRect square, QColor fg) {
+            QImage im(size, QImage::Format_ARGB32);
+            im.fill(bg);
+            QPainter p(&im);
+            p.fillRect(square, fg);
+            p.end();
+            QByteArray out;
+            QBuffer buf(&out);
+            buf.open(QIODevice::WriteOnly);
+            im.save(&buf, "PNG");
+            return out;
+        };
+        auto svg = [](const char *fill) {
+            return QByteArray("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\">\n"
+                              "<circle cx=\"12\" cy=\"12\" r=\"10\" fill=\"") + fill + "\"/>\n</svg>\n";
+        };
+        test::TestRepo r;
+        r.commit("Base", {{"logo.png", png({48, 32}, Qt::white, {4, 4, 16, 16}, QColor(0x2a, 0x6f, 0xdb))},
+                          {"z-gone.png", png({16, 16}, Qt::yellow, {4, 4, 8, 8}, Qt::red)},
+                          {"z-icon.svg", svg("#2a6fdb")}});
+        QFile::remove(r.path() + "/z-gone.png");
+        const QString id = r.commit("New logo", {{"logo.png", png({64, 32}, Qt::transparent, {24, 8, 20, 20}, QColor(0xe0, 0x4a, 0x3a))},
+                                                 {"z-icon.svg", svg("#e04a3a")}});
+        Settings::instance().imageDiffMode = DiffView::ImageSideBySide;
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        selectId(&w, id);
+        auto *view = child<DiffView>(&w, "diffView");
+        QTRY_COMPARE(view->imagePaths(), (QStringList{"logo.png", "z-gone.png", "z-icon.svg"}));
+        QVERIFY(diffText(&w).contains(QStringLiteral("+<circle")));   // an SVG's text changes show too
+        QVERIFY(!diffText(&w).contains(QStringLiteral("Binary files")));
+        QTRY_VERIFY(!view->imageModeButton(0, DiffView::ImageOnionSkin).isNull());
+        QVERIFY(view->imageSlider(0).isNull());
+        shot(&w, QStringLiteral("image-diff"));
+
+        // Onion skin: the slider fades from the old version to the new one.
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->imageModeButton(0, DiffView::ImageOnionSkin).center().toPoint());
+        QCOMPARE(view->imageMode(), int(DiffView::ImageOnionSkin));
+        QCOMPARE(Settings::instance().imageDiffMode, int(DiffView::ImageOnionSkin));
+        const QRectF slider = view->imageSlider(0);
+        QVERIFY(!slider.isNull());
+        QTest::mousePress(view->viewport(), Qt::LeftButton, {}, QPoint(int(slider.left()), int(slider.center().y())));
+        QCOMPARE(view->onionOpacity(), 0.0);
+        QTest::mouseMove(view->viewport(), QPoint(int(slider.left() + slider.width() * 0.75), int(slider.center().y())));
+        QVERIFY(qAbs(view->onionOpacity() - 0.75) < 0.02);
+        QTest::mouseRelease(view->viewport(), Qt::LeftButton, {}, QPoint(int(slider.left() + slider.width() * 0.75), int(slider.center().y())));
+        shot(&w, QStringLiteral("image-diff-onion"));
+
+        // Swipe: dragging across the images moves the divider.
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->imageModeButton(0, DiffView::ImageSwipe).center().toPoint());
+        QCOMPARE(view->imageMode(), int(DiffView::ImageSwipe));
+        QVERIFY(view->imageSlider(0).isNull());
+        const QRectF area = view->imageArea(0);
+        QVERIFY(!area.isNull());
+        const QPoint mid = area.center().toPoint();
+        QTest::mousePress(view->viewport(), Qt::LeftButton, {}, mid);
+        QVERIFY(qAbs(view->swipePosition() - 0.5) < 0.05);
+        QTest::mouseMove(view->viewport(), QPoint(int(area.left()) - 50, mid.y()));
+        QCOMPARE(view->swipePosition(), 0.0);
+        QTest::mouseMove(view->viewport(), mid + QPoint(20, 0));
+        QVERIFY(view->swipePosition() > 0.5);
+        QTest::mouseRelease(view->viewport(), Qt::LeftButton, {}, mid + QPoint(20, 0));
+        shot(&w, QStringLiteral("image-diff-swipe"));
+
+        // A deleted image has one version: no modes.
+        QVERIFY(view->imageModeButton(1, DiffView::ImageSwipe).isNull());
+        if (QImageReader::supportedImageFormats().contains("svg")) {
+            view->scrollToFile(QStringLiteral("z-icon.svg"));
+            QTRY_VERIFY(!view->imageModeButton(2, DiffView::ImageSwipe).isNull());
+            shot(&w, QStringLiteral("image-diff-svg"));
+            view->scrollToFile(QStringLiteral("logo.png"));
+            QTRY_VERIFY(!view->imageModeButton(0, DiffView::ImageSideBySide).isNull());
+        }
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->imageModeButton(0, DiffView::ImageSideBySide).center().toPoint());
+        QCOMPARE(Settings::instance().imageDiffMode, int(DiffView::ImageSideBySide));
+
+        // Side by side text view: the comparison is there too.
+        child<QToolButton>(&w, "viewSplit")->click();
+        QTRY_VERIFY(!view->imageModeButton(0, DiffView::ImageSwipe).isNull());
+        child<QToolButton>(&w, "viewUnified")->click();
         w.close();
     }
 

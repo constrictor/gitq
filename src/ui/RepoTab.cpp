@@ -1095,6 +1095,7 @@ DiffOptions RepoTab::diffOptions() const {
     o.expandSubmodules = QStringList(m_expandedSubmodules.cbegin(), m_expandedSubmodules.cend());
     o.expandSubmodules.sort();
     o.includeUntracked = Settings::instance().showUntracked;
+    o.images = true;
     return o;
 }
 

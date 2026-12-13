@@ -27,6 +27,7 @@ struct DiffOptions {
     int submodules = SubmoduleSummary;
     QStringList expandSubmodules;     // SubmoduleLog: submodule paths whose file changes are included
     bool includeUntracked = false;    // index -> work tree: list untracked files (status '?')
+    bool images = false;              // read both versions of image files (FileDiff::oldImage / newImage)
     bool operator==(const DiffOptions &) const = default;
 };
 
@@ -69,6 +70,10 @@ struct FileDiff {
     // Shown in the header bar as it is instead of the path (which then only identifies the entry):
     // a section that is not a file, such as a pair of commits compared by a range diff.
     QString title;
+    // An image file (DiffOptions::images, two-way diffs): its old and new contents, empty for a
+    // side it is absent from (added / deleted) or too big to show.
+    bool image = false;
+    QByteArray oldImage, newImage;
 
     QString path() const { return newPath.isEmpty() ? oldPath : newPath; }
     // Numbers of added and removed lines (for combined diffs: lines added / removed against any parent).
@@ -125,6 +130,14 @@ public:
 
     // Word-level diff of removed vs added text.
     static QList<WordSeg> wordDiff(const QString &oldText, const QString &newText);
+
+    // Whether a path names an image file that can be shown (by its extension: PNG, JPEG, GIF,
+    // BMP, ICO, WebP, SVG, TIFF, ...).
+    static bool isImagePath(const QString &path);
+    // Largest image file read for DiffOptions::images.
+    static constexpr qint64 kMaxImageBytes = 32 * 1024 * 1024;
+    // Image files a diff loads, in all; the ones past this are left out (shown as too big).
+    static constexpr qint64 kMaxImageTotal = 256 * 1024 * 1024;
 };
 
 } // namespace gitq

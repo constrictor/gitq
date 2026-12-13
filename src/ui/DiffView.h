@@ -9,6 +9,7 @@
 #include "ui/RefPills.h"
 
 #include <QHash>
+#include <QImage>
 #include <QMap>
 #include <QPlainTextEdit>
 #include <QSet>
@@ -76,6 +77,22 @@ public:
     // The link to the other end at the start of a move's `old` (or added) end, in viewport
     // coordinates; null if not shown.
     QRectF moveLink(int move, bool old) const;
+
+    // Changed images (FileDiff::image) are shown above their file's diff: side by side, as an onion
+    // skin (the new version over the old one, its opacity set with a slider) or swiped (the old
+    // version left of a divider dragged across, the new one right of it).
+    enum ImageMode { ImageSideBySide, ImageOnionSkin, ImageSwipe };
+    void setImageMode(int mode);
+    int imageMode() const { return m_imageMode; }
+    double onionOpacity() const { return m_onion; }
+    double swipePosition() const { return m_swipe; }
+    // The images shown: their paths, in order.
+    QStringList imagePaths() const;
+    // Parts of the comparison of the `image`th image, in viewport coordinates (null if not shown):
+    // a mode's button, the comparison area (where swiping is dragged), the onion skin's slider.
+    QRectF imageModeButton(int image, int mode) const;
+    QRectF imageArea(int image) const;
+    QRectF imageSlider(int image) const;
     // Side by side: old and new versions in two columns (two-way diffs in Diff mode; the line /
     // word diff choice doesn't apply). Takes effect with the next appendDiff().
     void setSideBySide(bool on);
@@ -210,6 +227,40 @@ private:
     // move); MoveFromLink on the added end, MoveToLink on the removed one.
     static constexpr int MoveFromLink = 0x200;
     static constexpr int MoveToLink = 0x400;
+    // Button::action of an image comparison's mode buttons (Button::hunk: the ImageMode).
+    static constexpr int ImageModeButton = 0x800;
+    // An image file's two versions, shown above its diff.
+    struct ImageDiff {
+        QString path;
+        QByteArray oldData, newData;  // the files, until decoded
+        QImage oldImage, newImage;    // decoded (scaled down when huge) when first painted
+        QSize oldSize, newSize;       // the images' own sizes
+        qint64 oldBytes = 0, newBytes = 0;
+        QString format;               // "PNG", "SVG", ...
+        QString oldError, newError;   // why a version can't be shown
+        bool showOld = true, showNew = true;   // the sides wanted (not in the New / Old views)
+        int areaHeight = 0;           // of the images' area
+        bool decoded = false;
+        bool hasOld() const { return showOld && oldError.isEmpty() && oldSize.isValid(); }
+        bool hasNew() const { return showNew && newError.isEmpty() && newSize.isValid(); }
+    };
+    // Where the parts of an image comparison go in `r`, the rectangle of its block.
+    struct ImageLayout {
+        QRectF panel, toolbar, area, caption;
+        QRectF modes[3];              // mode buttons (null: no modes, only one version)
+        QRectF oldBox, newBox;        // where each version is drawn
+        QRectF slider;                // onion skin: the opacity slider's track
+        double scale = 1;             // of both images
+    };
+    ImageLayout imageLayout(const QRectF &r, const ImageDiff &img) const;
+    void paintImageDiff(QPainter *p, const QRectF &r, const ImageDiff &img) const;
+    void addImageBlock(const FileDiff &f, const DiffLineInfo &meta);
+    static void decodeImages(ImageDiff &img);
+    int imageBlockHeight(int index) const;
+    // The rectangle of the block showing the `image`th image (null if not visible).
+    QRectF imageBlockRect(int image) const;
+    // Sets the onion skin's opacity or the swipe's divider from a mouse position.
+    void dragImage(const QPointF &pos);
     // Where the parts of a file header bar go.
     struct HeaderLayout {
         QRectF badge;            // status badge (null: none)
@@ -324,6 +375,11 @@ private:
     QHash<quint64, QPair<int, bool>> m_movedAt;   // (file index, line index) -> move, removed end
     int m_curFile = -1;                     // while rendering: index of the file in the diff
     QHash<int, int> m_movedOld, m_movedNew; // block number -> move of its removed / added line
+    QList<ImageDiff> m_images;              // of the diff shown
+    QHash<int, int> m_imageBlocks;          // block number -> index into m_images
+    int m_imageMode = ImageSideBySide;
+    double m_onion = 0.5, m_swipe = 0.5;
+    int m_dragImage = -1;                   // the image whose slider / divider is being dragged
     QStringList m_pending;                  // body lines not yet inserted
     QMap<int, FileHeader> m_fileStarts;     // block number of each file's header
     int m_headerEnd = 0;                    // block number where the comment ends

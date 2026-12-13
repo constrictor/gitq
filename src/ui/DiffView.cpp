@@ -7,6 +7,8 @@
 
 #include <QScopedValueRollback>
 #include <QApplication>
+#include <QBuffer>
+#include <QImageReader>
 #include <cmath>
 #include <QClipboard>
 #include <QContextMenuEvent>
@@ -46,7 +48,7 @@ const QRegularExpression &hunkRe() {
 
 namespace {
 
-enum ObjectKind { SpacerObject = 1, PillObject, IdChipObject };
+enum ObjectKind { SpacerObject = 1, PillObject, IdChipObject, ImageObject };
 constexpr int kObjectType = QTextFormat::UserObject + 1;
 constexpr int kKindProp = QTextFormat::UserProperty + 1;
 constexpr int kIndexProp = QTextFormat::UserProperty + 2;
@@ -109,6 +111,7 @@ public:
             return QSizeF(RefPillPainter(font, h).width(m_view->m_cardPills[i]) + 4, h);
         }
         case IdChipObject: return QSizeF(chipWidth(font), h);
+        case ImageObject: return QSizeF(1, m_view->imageBlockHeight(format.intProperty(kIndexProp)));   // painted by the view
         }
         return {};
     }
@@ -383,6 +386,7 @@ DiffView::DiffView(QWidget *parent) : QPlainTextEdit(parent) {
     setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     setMouseTracking(true);
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &DiffView::onScroll);
+    m_imageMode = qBound(0, Settings::instance().imageDiffMode, 2);
     applyFonts();
 }
 
@@ -426,6 +430,9 @@ void DiffView::clearAll() {
     m_movedAt.clear();
     m_movedOld.clear();
     m_movedNew.clear();
+    m_images.clear();
+    m_imageBlocks.clear();
+    m_dragImage = -1;
     m_markers.clear();
     m_nearbyBlock = -1;
     m_lastTopFile.clear();
@@ -813,6 +820,18 @@ void DiffView::paintEvent(QPaintEvent *e) {
         }
     }
     QPlainTextEdit::paintEvent(e);
+    if (!m_imageBlocks.isEmpty()) {
+        QPainter p(viewport());
+        const QPointF offset = contentOffset();
+        for (QTextBlock b = firstVisibleBlock(); b.isValid(); b = b.next()) {
+            const QRectF r = blockBoundingGeometry(b).translated(offset);
+            if (r.top() > e->rect().bottom()) break;
+            if (auto it = m_imageBlocks.constFind(b.blockNumber()); it != m_imageBlocks.cend()) {
+                decodeImages(m_images[it.value()]);
+                paintImageDiff(&p, r, m_images[it.value()]);
+            }
+        }
+    }
     if (!m_hunkActions.isEmpty()) {
         // Buttons at the right end of hunk lines, over a patch of the line's background.
         QPainter p(viewport());
@@ -1061,6 +1080,20 @@ void DiffView::mousePressEvent(QMouseEvent *e) {
             e->accept();
             return;
         }
+        // An image comparison's slider or swipe divider.
+        for (int i = 0; i < m_images.size(); ++i) {
+            const QRectF r = imageBlockRect(i);
+            if (r.isNull() || !r.contains(e->position())) continue;
+            const ImageLayout l = imageLayout(r, m_images[i]);
+            const bool onion = !l.slider.isNull() && l.slider.adjusted(-8, -10, 8, 10).contains(e->position());
+            const bool swipe = m_imageMode == ImageSwipe && !l.modes[0].isNull() && l.area.contains(e->position());
+            if (onion || swipe) {
+                m_dragImage = i;
+                dragImage(e->position());
+                e->accept();
+                return;
+            }
+        }
     }
     // A click on the sticky header goes to the top of its file.
     FileHeader h;
@@ -1093,6 +1126,11 @@ bool DiffView::viewportEvent(QEvent *e) {
             case DiscardAction: tip = b->hunk >= 0 ? tr("Revert this hunk in the work tree") : tr("Revert the file in the work tree to the index"); break;
             case DeleteAction: tip = tr("Delete this untracked file"); break;
             case CopyPathButton: tip = tr("Copy the path %1").arg(b->path); break;
+            case ImageModeButton:
+                tip = b->hunk == ImageSideBySide ? tr("The old and the new version side by side")
+                      : b->hunk == ImageOnionSkin ? tr("The new version over the old one: drag the slider to fade from one to the other")
+                                                  : tr("Drag across the image: the old version left of the divider, the new one right of it");
+                break;
             case MoveFromLink:
             case MoveToLink: {
                 const MovedBlock &mb = m_moves[b->hunk];
@@ -1159,6 +1197,9 @@ void DiffView::rerenderBody() {
     m_splitRows.clear();
     m_movedOld.clear();
     m_movedNew.clear();
+    m_images.clear();   // all in the body
+    m_imageBlocks.clear();
+    m_dragImage = -1;
     const DiffResult diff = m_lastResult;
     appendDiff(diff);
     verticalScrollBar()->setValue(keep);
@@ -1328,15 +1369,21 @@ void DiffView::renderSplitFile(const FileDiff &f, const DiffLineInfo &fileMeta) 
         dels.clear();
         adds.clear();
     };
+    bool imagePending = f.image;
+    auto placeImage = [&] {
+        if (imagePending) addImageBlock(f, fileMeta);
+        imagePending = false;
+    };
     for (int li = 0; li < f.lines.size(); ++li) {
         const QString &line = f.lines[li];
         if (!inHunks) {
             if (!line.startsWith(QLatin1String("@@"))) {
                 if (!line.startsWith(QLatin1String("diff --")) && !line.startsWith(QLatin1String("--- ")) &&
-                    !line.startsWith(QLatin1String("+++ ")))
+                    !line.startsWith(QLatin1String("+++ ")) && !(f.image && line.startsWith(QLatin1String("Binary files "))))
                     addBodyLine(line, MetaStyle, fileMeta);
                 continue;
             }
+            placeImage();
             inHunks = true;
         }
         if (line.startsWith(QLatin1String("@@"))) {
@@ -1368,6 +1415,7 @@ void DiffView::renderSplitFile(const FileDiff &f, const DiffLineInfo &fileMeta) 
         }
     }
     flush();
+    placeImage();
 }
 
 void DiffView::addSplitRows(const QString &path, const SideLine &left, const SideLine &right) {
@@ -1488,15 +1536,24 @@ void DiffView::renderFile(const FileDiff &f) {
         adds.clear();
     };
 
+    // An image comparison goes after the lines about the file ("index", modes), before its hunks.
+    bool imagePending = f.image && n == 1;
+    auto placeImage = [&] {
+        if (imagePending) addImageBlock(f, fileMeta);
+        imagePending = false;
+    };
     for (int li = 0; li < f.lines.size(); ++li) {
         const QString &line = f.lines[li];
         if (!inHunks) {
             if (line.startsWith(QLatin1String("@@"))) {
+                placeImage();
                 inHunks = true;
             } else {
                 if (line.startsWith(QLatin1String("diff --")) || line.startsWith(QLatin1String("--- ")) ||
                     line.startsWith(QLatin1String("+++ ")))
                     continue;
+                // The images show what "Binary files differ" would say.
+                if (f.image && n == 1 && line.startsWith(QLatin1String("Binary files "))) continue;
                 addBodyLine(line, MetaStyle, fileMeta);
                 continue;
             }
@@ -1554,6 +1611,7 @@ void DiffView::renderFile(const FileDiff &f) {
     }
     flushRun();
     flushLines();
+    placeImage();
 }
 
 // A submodule entry: what it moved from and to, the commits in between (as links that open the
@@ -2110,6 +2168,361 @@ bool DiffView::goToMoveEnd(int move, bool fromOld) {
     return true;
 }
 
+// ---- Images -------------------------------------------------------------------------------------
+
+namespace {
+
+const char *const kImageModeLabels[] = {QT_TRANSLATE_NOOP("gitq::DiffView", "Side by side"),
+                                        QT_TRANSLATE_NOOP("gitq::DiffView", "Onion skin"),
+                                        QT_TRANSLATE_NOOP("gitq::DiffView", "Swipe")};
+
+QString byteSize(qint64 n) {
+    if (n < 1024) return QStringLiteral("%1 B").arg(n);
+    if (n < 1024 * 1024) return QStringLiteral("%1 KB").arg(double(n) / 1024, 0, 'f', 1);
+    return QStringLiteral("%1 MB").arg(double(n) / (1024 * 1024), 0, 'f', 1);
+}
+
+QString sizeText(const QSize &s) { return s.isValid() ? QStringLiteral("%1 × %2").arg(s.width()).arg(s.height()) : QString(); }
+
+// Small images are shown enlarged (pixel by pixel), to tell their pixels apart.
+double zoomFor(double height) { return height <= 0 ? 1 : height < 32 ? 4 : height < 64 ? 2 : 1; }
+
+constexpr int kMaxImageArea = 360;      // height of the images' area, at most
+const QSize kDecodeLimit(2400, 2 * kMaxImageArea);   // bigger images are decoded scaled down to this
+
+} // namespace
+
+void DiffView::addImageBlock(const FileDiff &f, const DiffLineInfo &meta) {
+    ImageDiff img;
+    img.path = f.path();
+    const bool hasOld = f.status != QLatin1Char('A') && f.status != QLatin1Char('?');
+    const bool hasNew = f.status != QLatin1Char('D');
+    img.showOld = hasOld && m_mode != ShowNew;
+    img.showNew = hasNew && m_mode != ShowOld;
+    if (!img.showOld && !img.showNew) return;
+    // Only the sizes for now (from the files' headers): the images are decoded when first shown.
+    auto probe = [&](const QByteArray &data, QSize *size, QString *error) {
+        if (data.isEmpty()) {
+            *error = tr("too big to show");
+            return false;
+        }
+        QBuffer buf;
+        buf.setData(data);
+        buf.open(QIODevice::ReadOnly);
+        QImageReader reader(&buf);
+        reader.setAutoTransform(true);
+        if (!reader.canRead()) {
+            *error = tr("not an image gitq can read");
+            return false;
+        }
+        if (img.format.isEmpty()) img.format = QString::fromLatin1(reader.format()).toUpper();
+        *size = reader.size();
+        if (size->isValid() && reader.transformation().testFlag(QImageIOHandler::TransformationRotate90)) size->transpose();
+        return true;
+    };
+    bool unsized = false;
+    if (img.showOld) {
+        img.oldBytes = f.oldImage.size();
+        if (probe(f.oldImage, &img.oldSize, &img.oldError)) img.oldData = f.oldImage;
+        unsized |= img.oldError.isEmpty() && !img.oldSize.isValid();
+    }
+    if (img.showNew) {
+        img.newBytes = f.newImage.size();
+        if (probe(f.newImage, &img.newSize, &img.newError)) img.newData = f.newImage;
+        unsized |= img.newError.isEmpty() && !img.newSize.isValid();
+    }
+    if (unsized) decodeImages(img);   // a format that only tells its size once read
+    const int h = qMax(img.hasOld() ? img.oldSize.height() : 0, img.hasNew() ? img.newSize.height() : 0);
+    img.areaHeight = h <= 0 ? 40 : qMin(kMaxImageArea, int(h * zoomFor(h)));
+
+    // A block of its own, one object as tall as the comparison; the view paints it.
+    flushBody();
+    const int index = int(m_images.size());
+    m_images.append(img);
+    QTextCursor cur(document());
+    cur.movePosition(QTextCursor::End);
+    if (!m_meta.isEmpty()) cur.insertBlock();
+    QTextCharFormat fmt = plainFormat();
+    fmt.setObjectType(kObjectType);
+    fmt.setProperty(kKindProp, int(ImageObject));
+    fmt.setProperty(kIndexProp, index);
+    cur.insertText(QString(QChar::ObjectReplacementCharacter), fmt);
+    m_imageBlocks.insert(int(m_meta.size()), index);
+    m_meta.append(meta);
+    m_style.append(HeaderStyle);   // not highlighted
+    m_markLen.append(0);
+}
+
+void DiffView::decodeImages(ImageDiff &img) {
+    if (img.decoded) return;
+    img.decoded = true;
+    const bool vector = img.format.startsWith(QLatin1String("SVG"));
+    auto decode = [vector](QByteArray &data, QImage *out, QSize *size, QString *error) {
+        if (data.isEmpty()) return;
+        QBuffer buf(&data);
+        buf.open(QIODevice::ReadOnly);
+        QImageReader reader(&buf);
+        reader.setAutoTransform(true);
+        const QSize natural = reader.size();
+        // Huge images are scaled down; drawings are drawn big enough to stay sharp when enlarged.
+        if (natural.isValid() && (vector || natural.width() > kDecodeLimit.width() || natural.height() > kDecodeLimit.height()))
+            reader.setScaledSize(natural.scaled(kDecodeLimit, Qt::KeepAspectRatio));
+        *out = reader.read();
+        if (out->isNull()) *error = reader.errorString();
+        else if (!size->isValid()) *size = out->size();
+        buf.close();
+        data.clear();
+    };
+    decode(img.oldData, &img.oldImage, &img.oldSize, &img.oldError);
+    decode(img.newData, &img.newImage, &img.newSize, &img.newError);
+}
+
+int DiffView::imageBlockHeight(int index) const {
+    if (index < 0 || index >= m_images.size()) return 1;
+    const double row = QFontMetricsF(buttonFont(), viewport()).height() + 8;
+    return int(4 + 4 + row + 8 + m_images[index].areaHeight + 6 + row + 6 + 4);
+}
+
+DiffView::ImageLayout DiffView::imageLayout(const QRectF &r, const ImageDiff &img) const {
+    ImageLayout l;
+    const QFontMetricsF fm(buttonFont(), viewport());
+    const double row = fm.height() + 8;
+    const double margin = document()->documentMargin();
+    l.panel = QRectF(margin + 4, r.top() + 4, qMax(160.0, viewport()->width() - 2 * margin - 12), imageBlockHeight(int(&img - m_images.constData())) - 8);
+    l.toolbar = QRectF(l.panel.left() + 8, l.panel.top() + 4, l.panel.width() - 16, row);
+    l.area = QRectF(l.panel.left() + 8, l.toolbar.bottom() + 8, l.panel.width() - 16, img.areaHeight);
+    l.caption = QRectF(l.area.left(), l.area.bottom() + 6, l.area.width(), row);
+    const bool both = img.hasOld() && img.hasNew();
+    if (both) {
+        double x = l.toolbar.left();
+        for (int m = 0; m < 3; ++m) {
+            const double w = fm.horizontalAdvance(tr(kImageModeLabels[m])) + 18;
+            l.modes[m] = QRectF(x, l.toolbar.top() + 2, w, row - 4);
+            x += w + 2;
+        }
+    }
+    // Both versions at the same scale, so that their sizes compare.
+    const QSize o = img.hasOld() ? img.oldSize : QSize(0, 0), n = img.hasNew() ? img.newSize : QSize(0, 0);
+    const double uw = qMax(o.width(), n.width()), uh = qMax(o.height(), n.height());
+    const int mode = both ? m_imageMode : ImageSideBySide;
+    const bool two = both && mode == ImageSideBySide;
+    const double boxW = two ? (l.area.width() - 16) / 2 : l.area.width();
+    if (uw > 0 && uh > 0) l.scale = std::min({double(img.areaHeight) / uh, boxW / uw, zoomFor(uh)});
+    auto place = [&](const QSize &size, double cx) {
+        const QSizeF sz = QSizeF(size) * l.scale;
+        return QRectF(cx - sz.width() / 2, l.area.center().y() - sz.height() / 2, sz.width(), sz.height());
+    };
+    if (two) {
+        l.oldBox = place(o, l.area.left() + boxW / 2);
+        l.newBox = place(n, l.area.right() - boxW / 2);
+    } else {
+        if (img.hasOld()) l.oldBox = place(o, l.area.center().x());
+        if (img.hasNew()) l.newBox = place(n, l.area.center().x());
+    }
+    if (both && mode == ImageOnionSkin) {
+        const double w = qMin(260.0, l.caption.width() - 160);
+        l.slider = QRectF(l.caption.center().x() - w / 2, l.caption.center().y() - 3, w, 6);
+    }
+    return l;
+}
+
+void DiffView::paintImageDiff(QPainter *p, const QRectF &r, const ImageDiff &img) const {
+    const Settings &st = Settings::instance();
+    const ImageLayout l = imageLayout(r, img);
+    const bool dark = Settings::darkTheme();
+    const QColor panelBg = Settings::mix(st.bgColor, st.fgColor, dark ? 0.05 : 0.03);
+    const QColor dim = Settings::mix(st.fgColor, panelBg, 0.4);
+    p->save();
+    p->setRenderHint(QPainter::Antialiasing, true);
+    p->setPen(Settings::mix(panelBg, st.fgColor, 0.12));
+    p->setBrush(panelBg);
+    p->drawRoundedRect(l.panel.adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+    p->setFont(buttonFont());
+
+    // The tool bar: the modes, or what the one version is; the format and the sizes.
+    const bool both = !l.modes[0].isNull();
+    for (int m = 0; m < 3; ++m)
+        if (both) paintButton(p, Button{l.modes[m], img.path, m, ImageModeButton}, panelBg);
+    if (!both) {
+        QString what = !img.showOld ? (m_mode == ShowNew ? tr("New version") : tr("Added image"))
+                       : !img.showNew ? (m_mode == ShowOld ? tr("Old version") : tr("Deleted image"))
+                                      : tr("Image");
+        p->setPen(st.fgColor);
+        p->drawText(l.toolbar, Qt::AlignLeft | Qt::AlignVCenter, what);
+    }
+    QStringList info;
+    if (!img.format.isEmpty()) info << img.format;
+    auto sides = [&](const QString &o, const QString &n) {
+        if (img.showOld && img.showNew && o != n) return QStringLiteral("%1 → %2").arg(o, n);
+        return img.showNew ? n : o;
+    };
+    const QString dims = sides(sizeText(img.oldSize), sizeText(img.newSize));
+    if (!dims.isEmpty()) info << dims;
+    info << sides(byteSize(img.oldBytes), byteSize(img.newBytes));
+    p->setPen(dim);
+    p->drawText(l.toolbar, Qt::AlignRight | Qt::AlignVCenter, info.join(QStringLiteral("  ·  ")));
+
+    // A checkerboard under each image, for its transparent parts.
+    auto checker = [&](const QRectF &box) {
+        const QColor a = dark ? QColor(0x3a, 0x3a, 0x3a) : QColor(0xff, 0xff, 0xff);
+        const QColor b = dark ? QColor(0x2c, 0x2c, 0x2c) : QColor(0xe6, 0xe6, 0xe6);
+        p->save();
+        p->setClipRect(box, Qt::IntersectClip);
+        p->fillRect(box, a);
+        constexpr int cell = 8;
+        for (double y = box.top(); y < box.bottom(); y += cell)
+            for (double x = box.left() + (int((y - box.top()) / cell) % 2) * cell; x < box.right(); x += 2 * cell)
+                p->fillRect(QRectF(x, y, cell, cell), b);
+        p->restore();
+    };
+    auto draw = [&](const QImage &im, const QRectF &box, double opacity = 1.0) {
+        if (im.isNull() || box.isEmpty()) return;
+        p->save();
+        // Enlarged pixels stay square; anything drawn smaller is smoothed.
+        p->setRenderHint(QPainter::SmoothPixmapTransform, box.width() <= im.width() + 0.5);
+        p->setOpacity(opacity);
+        p->drawImage(box, im);
+        p->restore();
+    };
+    auto frame = [&](const QRectF &box, const QColor &c) {
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing, false);
+        p->setPen(QPen(c, 1));
+        p->setBrush(Qt::NoBrush);
+        p->drawRect(box.adjusted(-1, -1, 0, 0));
+        p->restore();
+    };
+    auto caption = [&](const QRectF &rr, Qt::Alignment align, const QString &text, const QColor &c) {
+        p->setPen(c);
+        p->drawText(rr, align | Qt::AlignVCenter, text);
+    };
+    const QColor oldC = st.diffOldColor, newC = st.diffNewColor;
+    const QString oldName = tr("Old"), newName = tr("New");
+    // A version that can't be shown says why.
+    auto error = [&](const QString &what, const QString &why, const QRectF &where) {
+        caption(where, Qt::AlignHCenter, tr("%1: can't show the image (%2)").arg(what, why), dim);
+    };
+    const int mode = both ? m_imageMode : ImageSideBySide;
+    if (mode == ImageSideBySide) {
+        const bool two = img.showOld && img.showNew;
+        const double half = (l.area.width() - 16) / 2;
+        const QRectF oldArea(l.area.left(), l.area.top(), two ? half : l.area.width(), l.area.height());
+        const QRectF newArea(two ? l.area.right() - half : l.area.left(), l.area.top(), two ? half : l.area.width(), l.area.height());
+        if (img.showOld) {
+            if (!img.hasOld()) {
+                error(oldName, img.oldError, oldArea);
+            } else {
+                checker(l.oldBox);
+                draw(img.oldImage, l.oldBox);
+                frame(l.oldBox, two ? oldC : dim);
+            }
+            caption(QRectF(oldArea.left(), l.caption.top(), oldArea.width(), l.caption.height()), Qt::AlignHCenter,
+                    two ? QStringLiteral("%1  %2").arg(oldName, sizeText(img.oldSize)) : sizeText(img.oldSize), two ? oldC : dim);
+        }
+        if (img.showNew) {
+            if (!img.hasNew()) {
+                error(newName, img.newError, newArea);
+            } else {
+                checker(l.newBox);
+                draw(img.newImage, l.newBox);
+                frame(l.newBox, two ? newC : dim);
+            }
+            caption(QRectF(newArea.left(), l.caption.top(), newArea.width(), l.caption.height()), Qt::AlignHCenter,
+                    two ? QStringLiteral("%1  %2").arg(newName, sizeText(img.newSize)) : sizeText(img.newSize), two ? newC : dim);
+        }
+    } else {
+        const QRectF u = l.oldBox.united(l.newBox);
+        checker(u);
+        if (mode == ImageOnionSkin) {
+            draw(img.oldImage, l.oldBox);
+            draw(img.newImage, l.newBox, m_onion);
+            frame(u, dim);
+            // The slider: from the old version (left) to the new one (right).
+            caption(QRectF(l.caption.left(), l.caption.top(), l.slider.left() - 10 - l.caption.left(), l.caption.height()),
+                    Qt::AlignRight, oldName, oldC);
+            caption(QRectF(l.slider.right() + 10, l.caption.top(), l.caption.right() - l.slider.right() - 10, l.caption.height()),
+                    Qt::AlignLeft, newName, newC);
+            p->setPen(Qt::NoPen);
+            p->setBrush(Settings::mix(panelBg, st.fgColor, 0.2));
+            p->drawRoundedRect(l.slider, 3, 3);
+            p->setBrush(Settings::mix(oldC, newC, m_onion));
+            const double hx = l.slider.left() + m_onion * l.slider.width();
+            p->drawEllipse(QPointF(hx, l.slider.center().y()), 7, 7);
+        } else {
+            // Swipe: the new version, the old one over it left of the divider.
+            draw(img.newImage, l.newBox);
+            const double x = u.left() + m_swipe * u.width();
+            p->save();
+            p->setClipRect(QRectF(u.left() - 1, u.top() - 1, x - u.left() + 1, u.height() + 2));
+            checker(u);
+            draw(img.oldImage, l.oldBox);
+            p->restore();
+            frame(u, dim);
+            p->setPen(QPen(st.fgColor, 2));
+            p->drawLine(QPointF(x, u.top() - 4), QPointF(x, u.bottom() + 4));
+            p->setPen(QPen(st.fgColor, 1));
+            p->setBrush(panelBg);
+            p->drawEllipse(QPointF(x, u.center().y()), 7, 7);
+            caption(QRectF(u.left(), l.caption.top(), u.width(), l.caption.height()), Qt::AlignLeft, oldName, oldC);
+            caption(QRectF(u.left(), l.caption.top(), u.width(), l.caption.height()), Qt::AlignRight, newName, newC);
+        }
+    }
+    p->restore();
+}
+
+QRectF DiffView::imageBlockRect(int image) const {
+    for (auto it = m_imageBlocks.cbegin(); it != m_imageBlocks.cend(); ++it) {
+        if (it.value() != image) continue;
+        const QTextBlock b = document()->findBlockByNumber(it.key());
+        if (!b.isValid()) return {};
+        const QRectF r = blockBoundingGeometry(b).translated(contentOffset());
+        if (r.bottom() < 0 || r.top() > viewport()->height()) return {};
+        return r;
+    }
+    return {};
+}
+
+void DiffView::dragImage(const QPointF &pos) {
+    if (m_dragImage < 0 || m_dragImage >= m_images.size()) return;
+    const QRectF r = imageBlockRect(m_dragImage);
+    if (r.isNull()) return;
+    const ImageLayout l = imageLayout(r, m_images[m_dragImage]);
+    if (m_imageMode == ImageOnionSkin && !l.slider.isNull()) {
+        m_onion = qBound(0.0, (pos.x() - l.slider.left()) / qMax(1.0, l.slider.width()), 1.0);
+    } else if (m_imageMode == ImageSwipe) {
+        const QRectF u = l.oldBox.united(l.newBox);
+        m_swipe = qBound(0.0, (pos.x() - u.left()) / qMax(1.0, u.width()), 1.0);
+    }
+    viewport()->update();
+}
+
+void DiffView::setImageMode(int mode) {
+    m_imageMode = qBound(0, mode, 2);
+    Settings::instance().imageDiffMode = m_imageMode;
+    viewport()->update();
+}
+
+QStringList DiffView::imagePaths() const {
+    QStringList out;
+    for (const ImageDiff &i : m_images) out << i.path;
+    return out;
+}
+
+QRectF DiffView::imageModeButton(int image, int mode) const {
+    const QRectF r = imageBlockRect(image);
+    return r.isNull() || mode < 0 || mode > 2 ? QRectF() : imageLayout(r, m_images[image]).modes[mode];
+}
+
+QRectF DiffView::imageArea(int image) const {
+    const QRectF r = imageBlockRect(image);
+    return r.isNull() ? QRectF() : imageLayout(r, m_images[image]).area;
+}
+
+QRectF DiffView::imageSlider(int image) const {
+    const QRectF r = imageBlockRect(image);
+    return r.isNull() ? QRectF() : imageLayout(r, m_images[image]).slider;
+}
+
 QList<DiffView::Button> DiffView::headerButtons(const QRectF &r, const FileHeader &h) const {
     QList<Button> out;
     if (!h.actions) return out;
@@ -2143,6 +2556,11 @@ QList<DiffView::Button> DiffView::visibleButtons() const {
         if (auto ha = m_hunkActions.constFind(n); ha != m_hunkActions.cend() && n < m_meta.size())
             out += hunkButtons(r, m_meta[n].path, m_meta[n].hunk, ha.value());
         out += moveLinks(n, r);
+        if (auto im = m_imageBlocks.constFind(n); im != m_imageBlocks.cend()) {
+            const ImageLayout l = imageLayout(r, m_images[im.value()]);
+            for (int m = 0; m < 3; ++m)
+                if (!l.modes[m].isNull()) out.append({l.modes[m], m_images[im.value()].path, m, ImageModeButton});
+        }
     }
     return out;
 }
@@ -2168,7 +2586,8 @@ QRectF DiffView::copyPathButton(const QString &path) const {
 std::optional<DiffView::Button> DiffView::buttonAt(const QPointF &pos) const {
     // While a staging operation runs only the copy buttons act.
     auto active = [this](const Button &b) -> std::optional<Button> {
-        if (m_actionsBusy && b.action != CopyPathButton && b.action != MoveFromLink && b.action != MoveToLink)
+        if (m_actionsBusy && b.action != CopyPathButton && b.action != MoveFromLink && b.action != MoveToLink &&
+            b.action != ImageModeButton)
             return std::nullopt;
         return b;
     };
@@ -2206,13 +2625,30 @@ void DiffView::clearActionsBusy() {
 }
 
 bool DiffView::hiddenWhileBusy(const Button &b) const {
-    if (!m_actionsBusy || b.action == CopyPathButton || b.action == MoveFromLink || b.action == MoveToLink) return false;
+    if (!m_actionsBusy || b.action == CopyPathButton || b.action == MoveFromLink || b.action == MoveToLink ||
+        b.action == ImageModeButton)
+        return false;
     return m_busyFiles.contains(b.path) || (b.hunk >= 0 && b.hunk == m_busyHunk && b.path == m_busyHunkFile);
 }
 
 void DiffView::paintButton(QPainter *p, const Button &b, const QColor &base) const {
     const Settings &st = Settings::instance();
     const bool hover = b.rect == m_hoverButton;
+    if (b.action == ImageModeButton) {
+        // A segment of the image modes' switch: the current mode filled.
+        const bool current = b.hunk == m_imageMode;
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing, true);
+        p->setPen(Settings::mix(base, st.fgColor, 0.25));
+        p->setBrush(current ? Settings::mix(base, st.diffHunkColor, 0.22) : hover ? Settings::mix(base, st.fgColor, 0.08) : base);
+        const QRectF r = b.rect.adjusted(0.5, 0.5, -0.5, -0.5);
+        p->drawRoundedRect(r, 4, 4);
+        p->setFont(buttonFont());
+        p->setPen(st.fgColor);
+        p->drawText(b.rect, Qt::AlignCenter, tr(kImageModeLabels[qBound(0, b.hunk, 2)]));
+        p->restore();
+        return;
+    }
     if (b.action == MoveFromLink || b.action == MoveToLink) {
         // A link in the run's colour, underlined when hovered.
         QFont f = buttonFont();
@@ -2255,6 +2691,10 @@ void DiffView::paintButton(QPainter *p, const Button &b, const QColor &base) con
 }
 
 void DiffView::mouseMoveEvent(QMouseEvent *e) {
+    if (m_dragImage >= 0) {
+        dragImage(e->position());
+        return;
+    }
     if (!m_pressedButton) QPlainTextEdit::mouseMoveEvent(e);
     const auto b = buttonAt(e->position());
     const QRectF hover = b ? b->rect : QRectF();
@@ -2274,6 +2714,11 @@ void DiffView::leaveEvent(QEvent *e) {
 }
 
 void DiffView::mouseReleaseEvent(QMouseEvent *e) {
+    if (m_dragImage >= 0) {
+        m_dragImage = -1;
+        e->accept();
+        return;
+    }
     if (m_pressedButton) {
         const Button pressed = *m_pressedButton;
         m_pressedButton.reset();
@@ -2286,6 +2731,8 @@ void DiffView::mouseReleaseEvent(QMouseEvent *e) {
                 emit statusMessage(tr("Copied path %1").arg(b->path), 3000);
             } else if (b->action == MoveFromLink || b->action == MoveToLink) {
                 goToMoveEnd(b->hunk, b->action == MoveToLink);
+            } else if (b->action == ImageModeButton) {
+                setImageMode(b->hunk);
             } else if (b->hunk >= 0) {
                 emit hunkActionRequested(b->path, b->hunk, b->action);
             } else {

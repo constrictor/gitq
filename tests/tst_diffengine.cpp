@@ -319,6 +319,57 @@ private slots:
         QVERIFY(other.treeSame(before.get(), init.get()));
     }
 
+    void imageSides() {
+        test::TestRepo r;
+        // Not real images: the engine only reads the bytes; the diff view decodes them.
+        const QByteArray v1("\x89PNG\r\n\x1a\n\0\0one", 15), v2("\x89PNG\r\n\x1a\n\0\0two!", 16);
+        r.commit("a", {{"pic.png", v1}, {"notes.txt", "n\n"}});
+        const QString b = r.commit("b", {{"pic.png", v2}, {"notes.txt", "n2\n"}, {"new.svg", "<svg/>\n"}});
+        Repository repo = r.open();
+        // Off unless asked for.
+        DiffResult d = DiffEngine::diffCommit(repo, Oid::fromHex(b), DiffOptions());
+        for (const FileDiff &f : d.files) QVERIFY(!f.image && f.oldImage.isEmpty() && f.newImage.isEmpty());
+
+        DiffOptions o;
+        o.images = true;
+        d = DiffEngine::diffCommit(repo, Oid::fromHex(b), o);
+        QCOMPARE(paths(d), (QStringList{"new.svg", "notes.txt", "pic.png"}));
+        QVERIFY(d.files[0].image);
+        QVERIFY(d.files[0].oldImage.isEmpty());   // added
+        QCOMPARE(d.files[0].newImage, QByteArray("<svg/>\n"));
+        QVERIFY(!d.files[0].binary);   // SVG is text: its lines are there too
+        QVERIFY(!d.files[0].lines.isEmpty());
+        QVERIFY(!d.files[1].image);
+        QVERIFY(d.files[2].image && d.files[2].binary);
+        QCOMPARE(d.files[2].oldImage, v1);
+        QCOMPARE(d.files[2].newImage, v2);
+
+        // Work tree and index: the new side is the file on disk or the staged blob.
+        const QByteArray v3("\x89PNG\r\n\x1a\n\0\0three", 17), v4("\x89PNG\r\n\x1a\n\0\0four", 16);
+        r.write("pic.png", v3);
+        r.git({"add", "pic.png"});
+        r.write("pic.png", v4);
+        QFile::remove(r.path() + "/new.svg");
+        d = DiffEngine::diffCommit(repo, Oid::workdirId(), o);
+        QCOMPARE(paths(d), (QStringList{"new.svg", "pic.png"}));
+        QCOMPARE(d.files[0].status, QChar('D'));
+        QCOMPARE(d.files[0].oldImage, QByteArray("<svg/>\n"));
+        QVERIFY(d.files[0].newImage.isEmpty());
+        QCOMPARE(d.files[1].oldImage, v3);
+        QCOMPARE(d.files[1].newImage, v4);
+        d = DiffEngine::diffCommit(repo, Oid::indexId(), o);
+        QCOMPARE(paths(d), (QStringList{"pic.png"}));
+        QCOMPARE(d.files[0].oldImage, v2);
+        QCOMPARE(d.files[0].newImage, v3);
+    }
+
+    void imagePaths() {
+        for (const char *p : {"a.png", "dir/b.JPG", "c.jpeg", "d.gif", "e.svg", "f.webp", "g.bmp", "h.ico"})
+            QVERIFY2(DiffEngine::isImagePath(p), p);
+        for (const char *p : {"a.txt", "png", "b.png.orig", "c.pdf", "dir.png/x.c", ""})
+            QVERIFY2(!DiffEngine::isImagePath(p), p);
+    }
+
     void wordDiff() {
         auto segs = DiffEngine::wordDiff("int foo = 1;", "int bar = 1;");
         QCOMPARE(segs.size(), 4);

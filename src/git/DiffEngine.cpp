@@ -285,6 +285,25 @@ void addSubmodule(const Repository &repo, SubmoduleChange s, FileDiff f, DiffRes
     if (!inner.files.isEmpty()) appendSubmoduleFiles(r, std::move(inner), path);
 }
 
+// One side of a file of a diff: its blob, or the work tree file. Empty when the side has no file or
+// it is bigger than `max`.
+QByteArray sideContents(const Repository &repo, const git_diff_file &df, bool workdir, qint64 max) {
+    if (df.mode == 0 || df.mode == GIT_FILEMODE_COMMIT) return {};
+    if (!git_oid_is_zero(&df.id)) {
+        git_blob *b = nullptr;
+        if (git_blob_lookup(&b, repo.raw(), &df.id) == 0) {
+            BlobPtr guard(b);
+            if (qint64(git_blob_rawsize(b)) > max) return {};
+            return QByteArray(static_cast<const char *>(git_blob_rawcontent(b)), qsizetype(git_blob_rawsize(b)));
+        }
+        git_error_clear();
+    }
+    if (!workdir || repo.workdir().isEmpty()) return {};   // a work tree file isn't in the object database
+    QFile f(QDir(repo.workdir()).filePath(QString::fromUtf8(df.path)));
+    if (f.size() > max || !f.open(QIODevice::ReadOnly)) return {};
+    return f.readAll();
+}
+
 DiffResult fromGitDiff(const Repository &repo, git_diff *diff, const DiffOptions &o, Sides sides, int depth) {
     DiffResult r;
     if (o.detectRenames) {
@@ -293,6 +312,7 @@ DiffResult fromGitDiff(const Repository &repo, git_diff *diff, const DiffOptions
         git_diff_find_similar(diff, &fo);
     }
     size_t n = git_diff_num_deltas(diff);
+    qint64 imageBudget = DiffEngine::kMaxImageTotal;
     for (size_t i = 0; i < n; ++i) {
         const git_diff_delta *d = git_diff_get_delta(diff, i);
         git_patch *p = nullptr;
@@ -325,6 +345,13 @@ DiffResult fromGitDiff(const Repository &repo, git_diff *diff, const DiffOptions
             s.newIsWorkdir = sides.newWorkdir;
             addSubmodule(repo, std::move(s), std::move(f), r, o, depth, true);
             continue;
+        }
+        if (o.images && DiffEngine::isImagePath(f.path())) {
+            f.image = true;
+            f.oldImage = sideContents(repo, d->old_file, sides.oldWorkdir, qMin(imageBudget, DiffEngine::kMaxImageBytes));
+            imageBudget -= f.oldImage.size();
+            f.newImage = sideContents(repo, d->new_file, sides.newWorkdir, qMin(imageBudget, DiffEngine::kMaxImageBytes));
+            imageBudget -= f.newImage.size();
         }
         r.files.append(std::move(f));
     }
@@ -888,6 +915,14 @@ QByteArray DiffEngine::fileContents(const Repository &repo, const Oid &id, const
     if (found) *found = here;
     if (here || !gitlinkIn(t.get(), path, &prefix, &commit)) return data;
     return inSubmodule(prefix, commit);
+}
+
+bool DiffEngine::isImagePath(const QString &path) {
+    static const QStringList kExtensions = {"png", "jpg", "jpeg", "gif", "bmp", "ico", "webp", "svg", "svgz",
+                                            "tif", "tiff", "tga", "xpm", "xbm", "ppm", "pgm", "pbm"};
+    const int dot = int(path.lastIndexOf(QLatin1Char('.')));
+    if (dot < 0 || dot < path.lastIndexOf(QLatin1Char('/'))) return false;
+    return kExtensions.contains(path.mid(dot + 1).toLower());
 }
 
 QList<WordSeg> DiffEngine::wordDiff(const QString &oldText, const QString &newText) {
