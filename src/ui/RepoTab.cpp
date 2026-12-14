@@ -594,6 +594,10 @@ void RepoTab::buildUi() {
     });
     connect(m_diff, &DiffView::submoduleOpenRequested, this, &RepoTab::openSubmodule);
     connect(m_diff, &DiffView::fileAtTopChanged, this, &RepoTab::followDiffTop);
+    // The unchanged lines between hunks come from the files' versions, read when first wanted.
+    m_diff->setVersionsReader([this](const DiffResult &d, const FileDiff &f, QStringList *oldLines, QStringList *newLines) {
+        return m_repo.isValid() && DiffEngine::fileVersions(m_repo, d, f, oldLines, newLines);
+    });
     connect(m_diff, &DiffView::diffContextMenu, this, &RepoTab::diffMenu);
     connect(m_diff, &DiffView::fileActionRequested, this,
             [this](const QString &path, int action) { fileAction({path}, action); });
@@ -1970,6 +1974,14 @@ void RepoTab::diffMenu(const DiffLineInfo &info, const QPoint &pos) {
     }
     if (canUndoDiscard() && localActionSet() == DiffView::WorkdirActions)
         menu.addAction(tr("Undo last discard"), this, &RepoTab::undoDiscard);
+    // The file's unchanged lines left out of its diff.
+    if (!info.path.isEmpty() && (m_diff->canExpand(info.path) || m_diff->hasExpanded(info.path))) {
+        menu.addSeparator();
+        menu.addAction(tr("Show whole file"), this, [this, path = info.path] { m_diff->expandWholeFile(path); })
+            ->setEnabled(m_diff->canExpand(info.path));
+        menu.addAction(tr("Collapse unchanged lines"), this, [this, path = info.path] { m_diff->collapseExpanded(path); })
+            ->setEnabled(m_diff->hasExpanded(info.path));
+    }
     menu.addSeparator();
     menu.addAction(tr("Copy"), m_diff, &QPlainTextEdit::copy);
     menu.addAction(tr("Select all"), m_diff, &QPlainTextEdit::selectAll);

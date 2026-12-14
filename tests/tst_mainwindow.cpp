@@ -1560,6 +1560,143 @@ private slots:
         w.close();
     }
 
+    void expandContext() {
+        // A commit changes lines 30 and 70 of 100: 26 unchanged lines before the first hunk, 33
+        // between the hunks, 27 after the last one.
+        auto numbered = [](QMap<int, QByteArray> changed) {
+            QByteArray t;
+            for (int i = 1; i <= 100; ++i) t += changed.value(i, "line") + ' ' + QByteArray::number(i) + '\n';
+            return t;
+        };
+        test::TestRepo r;
+        r.commit("Base", {{"f.txt", numbered({})}});
+        const QString id = r.commit("Change two lines", {{"f.txt", numbered({{30, "changed"}, {70, "changed"}})}});
+        // Local changes at lines 10 and 80, for staging below.
+        r.write("f.txt", numbered({{10, "local"}, {30, "changed"}, {70, "changed"}, {80, "local"}}));
+        const QString f = QStringLiteral("f.txt");
+        MainWindow w(r.path(), {});
+        w.resize(1200, 1000);
+        w.show();
+        waitLoaded(&w);
+        selectId(&w, id);
+        auto *view = child<DiffView>(&w, "diffView");
+        auto shown = [&](int line) {   // the unchanged line is shown, in either layout
+            const QString text = QStringLiteral("line %1").arg(line);
+            for (const QString &l : diffText(&w).split(QLatin1Char('\n')))
+                if (l.trimmed() == text || l.trimmed().startsWith(text + QLatin1Char(' '))) return true;
+            return false;
+        };
+        auto button = [&](int gap, int how) { return view->gapButton(f, gap, how); };
+        auto click = [&](int gap, int how) {
+            const QRectF b = button(gap, how);
+            QVERIFY2(!b.isNull(), qPrintable(QStringLiteral("gap %1, button %2").arg(gap).arg(how)));
+            QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, b.center().toPoint());
+        };
+        QTRY_VERIFY(!button(1, DiffView::ExpandAll).isNull());
+        // Before the first hunk: lines above it, not below the one above; after the last: the reverse.
+        QVERIFY(!button(0, DiffView::ExpandUp).isNull());
+        QVERIFY(button(0, DiffView::ExpandDown).isNull());
+        QVERIFY(!button(1, DiffView::ExpandUp).isNull());
+        QVERIFY(!button(1, DiffView::ExpandDown).isNull());
+        QVERIFY(button(2, DiffView::ExpandUp).isNull());
+        QVERIFY(!button(2, DiffView::ExpandDown).isNull());
+        QVERIFY(!button(2, DiffView::ExpandAll).isNull());
+        QVERIFY(view->canExpand(f));
+        QVERIFY(!view->hasExpanded(f));
+        QVERIFY(!shown(50) && !shown(10));
+        const int hunkLines = view->hunkCount(f);
+        QCOMPARE(hunkLines, 2);
+        shot(&w, QStringLiteral("expand-context"));
+
+        // 20 lines above the second hunk; its buttons then go on a row above them, the 13 left in one.
+        click(1, DiffView::ExpandUp);
+        QTRY_VERIFY(shown(50));
+        QVERIFY(shown(47) && shown(66) && !shown(46));
+        QVERIFY(button(1, DiffView::ExpandUp).isNull());
+        QVERIFY(!button(1, DiffView::ExpandAll).isNull());
+        QVERIFY(view->hasExpanded(f));
+        // The lines are numbered and belong to no hunk.
+        QVERIFY(view->scrollToLine(f, 50, true));
+        const DiffLineInfo info = view->lineInfoAt(view->cursorRect().center());
+        QCOMPARE(info.newLine, 50);
+        QCOMPARE(info.oldLine, 50);
+        QCOMPARE(info.hunk, -1);
+        QCOMPARE(view->hunkCount(f), 2);
+        view->scrollToTop();
+        QTRY_VERIFY(!button(1, DiffView::ExpandAll).isNull());
+        shot(&w, QStringLiteral("expand-context-up"));
+        click(1, DiffView::ExpandAll);
+        QTRY_VERIFY(shown(34) && shown(46));
+        QVERIFY(button(1, DiffView::ExpandAll).isNull());
+
+        // After the last hunk: 20 lines, then the 7 left.
+        view->verticalScrollBar()->setValue(view->verticalScrollBar()->maximum());
+        QTRY_VERIFY(!button(2, DiffView::ExpandDown).isNull());
+        click(2, DiffView::ExpandDown);
+        QTRY_VERIFY(shown(93));
+        QVERIFY(!shown(94));
+        view->verticalScrollBar()->setValue(view->verticalScrollBar()->maximum());
+        QTRY_VERIFY(!button(2, DiffView::ExpandAll).isNull());
+        QVERIFY(button(2, DiffView::ExpandDown).isNull());   // 7 left: one button
+        click(2, DiffView::ExpandAll);
+        QTRY_VERIFY(shown(100));
+        QVERIFY(button(2, DiffView::ExpandAll).isNull());
+
+        // Collapsed, and the whole file.
+        view->collapseExpanded(f);
+        QVERIFY(!shown(50) && !view->hasExpanded(f));
+        QVERIFY(view->expandWholeFile(f));
+        for (int i : {1, 26, 34, 66, 74, 100}) QVERIFY2(shown(i), qPrintable(QString::number(i)));
+        QVERIFY(!view->canExpand(f));
+        QCOMPARE(view->hunkCount(f), 2);
+
+        // Side by side: the lines on both sides; and kept through switching back.
+        child<QToolButton>(&w, "viewSplit")->click();
+        auto bothSides = [&](int line) {
+            const QString text = QStringLiteral("line %1 ").arg(line);
+            for (const QString &l : diffText(&w).split(QLatin1Char('\n')))
+                if ((l + QLatin1Char(' ')).count(text) == 2) return true;
+            return false;
+        };
+        QTRY_VERIFY(bothSides(50));
+        shot(&w, QStringLiteral("expand-context-split"));
+        child<QToolButton>(&w, "viewUnified")->click();
+        QTRY_VERIFY(!bothSides(50) && shown(50));
+
+        // Another diff of the file (more context) starts over.
+        auto *context = child<QSpinBox>(&w, "contextSpin");
+        context->setValue(5);
+        QTRY_VERIFY(!shown(50));
+        QVERIFY(shown(25) && !shown(24));   // the hunks' own context
+        QVERIFY(!view->hasExpanded(f));
+        context->setValue(3);
+        QTRY_VERIFY(!diffText(&w).contains(QStringLiteral("line 25")));
+        child<QToolButton>(&w, "viewSplit")->click();
+        QTRY_VERIFY(bothSides(27));
+        QVERIFY(!button(1, DiffView::ExpandUp).isNull());
+        QVERIFY(!button(2, DiffView::ExpandAll).isNull());
+        shot(&w, QStringLiteral("expand-context-split-gaps"));
+        child<QToolButton>(&w, "viewUnified")->click();
+        QTRY_VERIFY(!bothSides(27));
+
+        // Local changes: shown lines don't change what a hunk stages.
+        auto *list = child<QTreeView>(&w, "commitList");
+        list->setCurrentIndex(model(&w)->index(0, 0));
+        QTRY_VERIFY(m_selectedIsWorkdir(&w));
+        QTRY_COMPARE(view->hunkCount(f), 2);
+        QTRY_VERIFY(!button(1, DiffView::ExpandUp).isNull());
+        shot(&w, QStringLiteral("expand-context-local"));
+        click(1, DiffView::ExpandUp);
+        QTRY_VERIFY(shown(60));
+        QMetaObject::invokeMethod(view, "hunkActionRequested", Q_ARG(QString, f), Q_ARG(int, 1),
+                                  Q_ARG(int, DiffView::StageAction));
+        QTRY_VERIFY(r.git({"diff", "--cached"}).contains(QStringLiteral("+local 80")));
+        QVERIFY(!r.git({"diff", "--cached"}).contains(QStringLiteral("local 10")));
+        QTRY_COMPARE(view->hunkCount(f), 1);
+        QVERIFY(!shown(60));   // that diff of the file changed
+        w.close();
+    }
+
     void imageDiff() {
         auto png = [](QSize size, QColor bg, QRect square, QColor fg) {
             QImage im(size, QImage::Format_ARGB32);

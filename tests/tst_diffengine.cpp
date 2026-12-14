@@ -130,6 +130,74 @@ private slots:
         QVERIFY(rev.files[0].lines.contains("-staged"));
     }
 
+    void fileVersions() {
+        auto numbered = [](int n, int changed = 0) {
+            QByteArray t;
+            for (int i = 1; i <= n; ++i) t += (i == changed ? "changed " : "line ") + QByteArray::number(i) + '\n';
+            return t;
+        };
+        auto lines = [](const QByteArray &t) { return QString::fromUtf8(t).split('\n', Qt::SkipEmptyParts); };
+        test::TestRepo r;
+        r.commit("base", {{"f.txt", numbered(50)}, {"old.txt", numbered(40)}});
+        r.git({"mv", "old.txt", "new.txt"});
+        const QString id = r.commit("change", {{"f.txt", numbered(50, 25)}, {"new.txt", numbered(40, 2)}});
+        Repository repo = r.open();
+        DiffResult d = DiffEngine::diffCommit(repo, Oid::fromHex(id), DiffOptions());
+        QCOMPARE(d.context, 3);
+        QCOMPARE(paths(d), (QStringList{"f.txt", "new.txt"}));
+        QStringList oldLines, newLines;
+        QVERIFY(DiffEngine::fileVersions(repo, d, d.files[0], &oldLines, &newLines));
+        QCOMPARE(oldLines, lines(numbered(50)));
+        QCOMPARE(newLines, lines(numbered(50, 25)));
+        // A renamed file: the old version by its old path.
+        QCOMPARE(d.files[1].status, QChar('R'));
+        QVERIFY(DiffEngine::fileVersions(repo, d, d.files[1], &oldLines, &newLines));
+        QCOMPARE(oldLines, lines(numbered(40)));
+        QCOMPARE(newLines, lines(numbered(40, 2)));
+
+        // The work tree: the new version is the file on disk.
+        r.write("f.txt", numbered(50, 10));
+        d = DiffEngine::diffCommit(repo, Oid::workdirId(), DiffOptions());
+        QCOMPARE(paths(d), QStringList{"f.txt"});
+        QVERIFY(d.files[0].newWorkdir);
+        QVERIFY(DiffEngine::fileVersions(repo, d, d.files[0], &oldLines, &newLines));
+        QCOMPARE(oldLines, lines(numbered(50, 25)));
+        QCOMPARE(newLines, lines(numbered(50, 10)));
+
+        // A combined diff has no two versions.
+        FileDiff merge = d.files[0];
+        merge.numParents = 2;
+        QVERIFY(!DiffEngine::fileVersions(repo, d, merge, &oldLines, &newLines));
+        QVERIFY(oldLines.isEmpty() && newLines.isEmpty());
+    }
+
+    void fileVersionsInSubmodule() {
+        SubmoduleFixture fx;
+        Repository repo = fx.r.open();
+        DiffOptions o;
+        o.submodules = DiffOptions::SubmoduleDiff;
+        DiffResult d = DiffEngine::diffCommit(repo, Oid::fromHex(fx.bump), o);
+        QCOMPARE(d.files[1].path(), QString("lib/sub/x.c"));
+        QStringList oldLines, newLines;
+        QVERIFY(DiffEngine::fileVersions(repo, d, d.files[1], &oldLines, &newLines));
+        QCOMPARE(oldLines, (QStringList{"1", "2", "3"}));
+        QCOMPARE(newLines, (QStringList{"1", "two", "3"}));
+        // Added: no old version.
+        QCOMPARE(d.files[2].path(), QString("lib/sub/z.c"));
+        QVERIFY(DiffEngine::fileVersions(repo, d, d.files[2], &oldLines, &newLines));
+        QVERIFY(oldLines.isEmpty());
+        QCOMPARE(newLines, QStringList{"z"});
+        // The submodule's work tree.
+        fx.r.write("lib/sub/x.c", "1\ntwo\nthree\n");
+        d = DiffEngine::diffCommit(repo, Oid::workdirId(), o);
+        QCOMPARE(paths(d), (QStringList{"lib/sub", "lib/sub/x.c"}));
+        QVERIFY(DiffEngine::fileVersions(repo, d, d.files[1], &oldLines, &newLines));
+        QCOMPARE(oldLines, (QStringList{"1", "two", "3"}));
+        QCOMPARE(newLines, (QStringList{"1", "two", "three"}));
+        // The submodule entry itself has no versions.
+        QVERIFY(!DiffEngine::fileVersions(repo, d, d.files[0], &oldLines, &newLines));
+    }
+
     void treeAndContents() {
         test::TestRepo r;
         QString a = r.commit("a", {{"dir/x.txt", "x\n"}, {"y.txt", "y\n"}});

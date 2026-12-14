@@ -99,6 +99,13 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   Side by side, the old version is on the left and the new on the right, similar lines facing each
   other, missing lines hatched and long lines wrapped to the column width (laid out again when the
   pane is resized); the new side's line numbers are between the columns.
+  The unchanged lines a diff leaves out can be shown where they are: buttons after a hunk's `@@`
+  line show 20 more lines above it (*↑ 20 lines*), 20 below the hunk before (*↓ 20 lines*) or all
+  of them (*Show all*), and a row after a file's last hunk shows the rest of the file. The diff
+  menu's *Show whole file* opens every gap of a file and *Collapse unchanged lines* closes them.
+  The lines are for reading only: hunks, and staging them, stay as git made them. They stay shown
+  while the file's diff is the same (another file selected and back, side by side), not when it
+  changes (more context, a hunk staged).
   Code a commit moves, within a file or to another one, is marked as moved rather than removed and
   added, like `git diff --color-moved`: the lines are tinted purple where they were removed and teal
   where they were added, with a bar beside each moved run. The run's first line has a link to the

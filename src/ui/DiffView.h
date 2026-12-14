@@ -13,6 +13,7 @@
 #include <QMap>
 #include <QPlainTextEdit>
 #include <QSet>
+#include <functional>
 #include <optional>
 
 class QPainter;
@@ -121,6 +122,30 @@ public:
     // The diff shown (the last appendDiff()).
     const DiffResult &result() const { return m_lastResult; }
 
+    // The unchanged lines a file's diff leaves out (before its first hunk, between hunks, after the
+    // last one) can be shown: buttons where they are show kExpandStep more of them above the hunk
+    // below, below the hunk above, or all of them. They come from the file's two versions, which
+    // `reader` reads when first wanted (DiffEngine::fileVersions(); without a reader, no buttons).
+    // Two-way diffs only. The lines shown of a file stay while its diff is the same.
+    using VersionsReader =
+        std::function<bool(const DiffResult &, const FileDiff &, QStringList *oldLines, QStringList *newLines)>;
+    void setVersionsReader(VersionsReader reader) { m_versionsReader = std::move(reader); }
+    enum Expand { ExpandUp, ExpandDown, ExpandAll };
+    static constexpr int kExpandStep = 20;
+    // Shows more of gap `gap` of the file at `path`, the lines before its gap-th hunk (gap = the
+    // number of hunks: after the last one). False if there is nothing more to show that way.
+    bool expandGap(const QString &path, int gap, int how);
+    // Whether some unchanged lines of the file at `path` are hidden and can be shown; whether some
+    // are shown.
+    bool canExpand(const QString &path) const;
+    bool hasExpanded(const QString &path) const;
+    // Shows every unchanged line of the file; hides the ones shown again.
+    bool expandWholeFile(const QString &path);
+    void collapseExpanded(const QString &path);
+    // The button doing `how` (Expand) to gap `gap` of the file at `path`, in viewport coordinates;
+    // null if not shown.
+    QRectF gapButton(const QString &path, int gap, int how) const;
+
     void scrollToFile(const QString &path);
     void scrollToTop();
     QString fileAtTop() const;
@@ -200,6 +225,7 @@ private:
     enum Style : quint8 {
         HeaderStyle, PlainStyle, OldStyle, NewStyle, HunkStyle, FileSepStyle, ErrorStyle, MetaStyle,
         SplitStyle,   // a side-by-side row; see m_splitRows
+        GapStyle,     // the place of unchanged lines not shown, with buttons to show them; see m_gapRows
     };
     // A side-by-side row: the old side in the first m_splitWidth characters, the new side after
     // kSplitMiddle more. Kinds: '-' removed, '+' added, ' ' context, null for no line.
@@ -228,6 +254,7 @@ private:
         QString path;
         int hunk = -1;      // -1: a file button
         int action = 0;     // Action, or CopyPathButton
+        QString text = QString();   // label of a button that has its own (the gaps')
     };
     // Button::action of the button after a header bar's path, which copies the path.
     static constexpr int CopyPathButton = 0x100;
@@ -238,11 +265,53 @@ private:
     // Button::action of an image comparison's mode buttons (Button::hunk: the ImageMode).
     static constexpr int ImageModeButton = 0x800;
     static constexpr int ViewedButton = 0x1000;     // a file's "Viewed" checkbox
+    // Button::action of a gap's buttons (Button::hunk: the gap): ExpandUpButton << Expand.
+    static constexpr int ExpandUpButton = 0x2000;
+    static constexpr int ExpandDownButton = 0x4000;
+    static constexpr int ExpandAllButton = 0x8000;
+    static bool isExpandButton(int action) {
+        return action == ExpandUpButton || action == ExpandDownButton || action == ExpandAllButton;
+    }
     // Buttons that act (and show) while a staging operation runs.
     static bool alwaysActive(int action) {
         return action == CopyPathButton || action == MoveFromLink || action == MoveToLink || action == ImageModeButton ||
-               action == ViewedButton;
+               action == ViewedButton || isExpandButton(action);
     }
+    // Unchanged lines shown between the hunks of a file.
+    struct Expansion {
+        QStringList diffLines;              // FileDiff::lines of the file's diff they are for
+        bool loaded = false;                // versions read
+        bool failed = false;                // they can't be read: no buttons
+        QStringList oldLines, newLines;     // the file's two versions
+        QHash<int, QPair<int, int>> shown;  // gap -> lines shown at its top (below the hunk above) and
+                                            // at its bottom (above the hunk below)
+    };
+    // The unchanged lines before a hunk (or after the last one): where they start and how many.
+    struct Gap {
+        int oldStart = 1, newStart = 1;
+        int size = 0;   // -1: after the last hunk, not known before the versions are read
+    };
+    // A row with a gap's buttons: a gap row, or the hunk line below the gap.
+    struct GapRow {
+        int gap = -1;
+        int hidden = 0;    // lines not shown, -1 if not known
+        bool up = false;   // lines can be shown above the hunk below / below the hunk above
+        bool down = false;
+    };
+    // The gaps of a file's diff, the last one after its last hunk; none if they can't be shown.
+    QList<Gap> gapsOf(const FileDiff &f, const Expansion *e) const;
+    // The lines shown of a file's gaps if they are for its diff `f`.
+    const Expansion *expansionFor(const FileDiff &f) const;
+    // The same, its versions read first (nullptr if they can't be).
+    Expansion *loadedExpansion(const FileDiff &f);
+    // The file at `path` of the diff shown.
+    const FileDiff *shownFile(const QString &path) const;
+    // While rendering `f`: gap `gap` of `gaps`. Its lines shown at the top, its buttons on a row of
+    // their own, its lines shown at the bottom. When nothing is shown at the bottom of a gap before
+    // a hunk, the buttons go on the hunk line instead: returned for it.
+    std::optional<GapRow> renderGap(const FileDiff &f, const QList<Gap> &gaps, int gap, const DiffLineInfo &fileMeta);
+    void addContextLine(const QString &path, const Expansion &e, int oldNo, int newNo);
+    QList<Button> gapButtons(const QRectF &r, int block) const;
     // An image file's two versions, shown above its diff.
     struct ImageDiff {
         QString path;
@@ -393,6 +462,9 @@ private:
     QHash<int, int> m_imageBlocks;          // block number -> index into m_images
     int m_imageMode = ImageSideBySide;
     double m_onion = 0.5, m_swipe = 0.5;
+    VersionsReader m_versionsReader;
+    QHash<QString, Expansion> m_expansions; // by path; kept across renders
+    QHash<int, GapRow> m_gapRows;           // block number of a gap row or of a hunk line with a gap's buttons
     QHash<QString, int> m_viewed;           // setViewedFiles()
     int m_dragImage = -1;                   // the image whose slider / divider is being dragged
     QStringList m_pending;                  // body lines not yet inserted

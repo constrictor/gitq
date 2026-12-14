@@ -102,6 +102,9 @@ ReviewWindow::ReviewWindow(const QString &repoPath, const RefSet &refs, QWidget 
 
     m_diff = new DiffView;
     m_diff->setObjectName(QStringLiteral("reviewDiff"));
+    m_diff->setVersionsReader([this](const DiffResult &d, const FileDiff &f, QStringList *oldLines, QStringList *newLines) {
+        return m_repo.isValid() && DiffEngine::fileVersions(m_repo, d, f, oldLines, newLines);
+    });
 
     auto *split = new QSplitter(Qt::Horizontal);
     split->addWidget(filesPane);
