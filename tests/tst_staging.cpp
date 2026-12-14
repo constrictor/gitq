@@ -16,10 +16,11 @@ QByteArray numbered(int n, const QMap<int, QByteArray> &changes = {}) {
 
 // The hunk `index` of `path` as the diff pane shows it (local changes or staged changes row).
 HunkRef hunkOf(const Repository &repo, bool staged, const QString &path, int index, int context = 3,
-               bool ignoreSpace = false) {
+               bool ignoreSpace = false, LineCompare compare = {}) {
     DiffOptions o;
     o.context = context;
-    o.ignoreSpaceChange = ignoreSpace;
+    if (ignoreSpace) compare.ignoreSpaceChange = true;
+    o.compare = compare;
     o.includeUntracked = true;
     DiffResult d = DiffEngine::diffCommit(repo, staged ? Oid::indexId() : Oid::workdirId(), o);
     for (const FileDiff &f : d.files) {
@@ -29,7 +30,7 @@ HunkRef hunkOf(const Repository &repo, bool staged, const QString &path, int ind
         HunkRef h;
         h.path = path;
         h.context = context;
-        h.ignoreSpaceChange = ignoreSpace;
+        h.compare = compare;
         h.header = f.lines[hunks[index].start];
         h.body = f.lines.mid(hunks[index].start + 1, hunks[index].end - hunks[index].start - 1);
         return h;
@@ -237,6 +238,61 @@ private slots:
         QVERIFY(!res.ok);
         QVERIFY(res.message.contains("changed"));
         QCOMPARE(r.git({"diff", "--cached", "--stat"}), QString());
+    }
+
+    void hunksWithLineCompare() {
+        // A hunk of a diff made with each option is found in git's diff and applied.
+        Repository repo;
+        auto stage = [&](test::TestRepo &r, const QString &path, const LineCompare &c) {
+            repo = r.open();
+            const OpResult res = Ops::applyHunk(repo, hunkOf(repo, false, path, 0, 3, false, c), Ops::StageHunk);
+            if (!res.ok) qWarning() << res.message;
+            return res.ok;
+        };
+        {
+            // All white space: line 4 loses a space, line 5 changes; only line 5 is staged.
+            test::TestRepo r;
+            r.commit("a", {{"f.txt", numbered(10, {{4, "a b"}})}});
+            r.write("f.txt", numbered(10, {{4, "ab"}, {5, "five"}}));
+            LineCompare c;
+            c.ignoreAllSpace = true;
+            QVERIFY(stage(r, "f.txt", c));
+            QCOMPARE(r.git({"show", ":f.txt"}).toUtf8(), numbered(10, {{4, "a b"}, {5, "five"}}));
+        }
+        {
+            // White space at line ends.
+            test::TestRepo r;
+            r.commit("a", {{"f.txt", numbered(10)}});
+            r.write("f.txt", numbered(10, {{4, "4  "}, {5, "five"}}));
+            LineCompare c;
+            c.ignoreSpaceAtEol = true;
+            QVERIFY(stage(r, "f.txt", c));
+            QCOMPARE(r.git({"show", ":f.txt"}).toUtf8(), numbered(10, {{5, "five"}}));
+        }
+        {
+            // Blank lines: the first hunk shown is the other change.
+            test::TestRepo r;
+            r.commit("a", {{"f.txt", numbered(20)}});
+            r.write("f.txt", numbered(20, {{2, "2\n"}, {15, "fifteen"}}));
+            LineCompare c;
+            c.ignoreBlankLines = true;
+            QVERIFY(stage(r, "f.txt", c));
+            QCOMPARE(r.git({"show", ":f.txt"}).toUtf8(), numbered(20, {{15, "fifteen"}}));
+        }
+        {
+            // Patience, minimal and the indent heuristic: other hunks, staged as shown.
+            for (int i = 0; i < 3; ++i) {
+                test::TestRepo r;
+                r.commit("a", {{"f.txt", "1\n2\na\n\nb\n3\n4\n"}});
+                r.write("f.txt", "1\n2\na\n\nb\na\n\nb\n3\n4\n");
+                LineCompare c;
+                if (i == 0) c.algorithm = LineCompare::Patience;
+                if (i == 1) c.algorithm = LineCompare::Minimal;
+                if (i == 2) c.indentHeuristic = true;
+                QVERIFY2(stage(r, "f.txt", c), qPrintable(QString::number(i)));
+                QCOMPARE(r.git({"show", ":f.txt"}).toUtf8(), QByteArray("1\n2\na\n\nb\na\n\nb\n3\n4\n"));
+            }
+        }
     }
 
     void staleHunkIsRefused() {

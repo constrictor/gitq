@@ -341,7 +341,10 @@ private:
     QToolButton *m_modeDiff, *m_modeOld, *m_modeNew;
     QToolButton *m_unified, *m_split;
     QSpinBox *m_contextSpin;
-    QToolButton *m_ignoreSpace;
+    QToolButton *m_ignoreSpace;   // -b; the other white space options are in the ⋯ menu
+    QAction *m_ignoreSpaceAction, *m_ignoreAllSpace, *m_ignoreSpaceAtEol, *m_ignoreBlankLines;
+    Choice *m_diffAlgorithm;
+    QAction *m_indentHeuristic;
     QCheckBox *m_onlySelected;
     Choice *m_wordDiff;
     Choice *m_submoduleMode;

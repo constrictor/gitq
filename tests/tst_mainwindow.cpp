@@ -1704,6 +1704,90 @@ private slots:
         w.close();
     }
 
+    void diffOptionsAndWhitespaceErrors() {
+        Settings &st = Settings::instance();
+        auto restore = qScopeGuard([&st] {
+            st.ignoreAllSpace = st.ignoreSpaceAtEol = st.ignoreBlankLines = st.indentHeuristic = false;
+            st.diffAlgorithm = 0;
+            st.whitespaceErrors = true;
+        });
+        test::TestRepo r;
+        r.commit("Base", {{"crlf.txt", "one\r\ntwo\r\nthree\r\n"}, {"ws.txt", "a b\nkeep\n4\n"}});
+        // Added: trailing spaces, a space before a tab in the indent, a changed CRLF line.
+        const QString id = r.commit("Change", {{"crlf.txt", "one\r\nTWO\r\nthree\r\n"},
+                                               {"ws.txt", "ab\nkeep\n4  \n \tindented\n"}});
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        selectId(&w, id);
+        auto *view = child<DiffView>(&w, "diffView");
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+ab")));
+        // The carriage returns are shown, and the rows stay in step with their lines.
+        const QChar cr(0x240d);
+        QVERIFY(diffText(&w).contains(QStringLiteral("+TWO") + cr + QLatin1Char('\n')));
+        QVERIFY(view->scrollToLine(QStringLiteral("crlf.txt"), 3, true));
+        QCOMPARE(view->lineInfoAt(view->cursorRect().center()).newLine, 3);
+        QVERIFY(view->scrollToLine(QStringLiteral("ws.txt"), 4, true));
+        QCOMPARE(view->lineInfoAt(view->cursorRect().center()).newLine, 4);
+        auto pointAt = [&](const QString &rowText, int column) {
+            for (QTextBlock b = view->document()->begin(); b.isValid(); b = b.next()) {
+                if (b.text() != rowText) continue;
+                QTextCursor c(b);
+                c.setPosition(b.position() + column);
+                return view->cursorRect(c).center() + QPoint(2, 0);
+            }
+            return QPoint(-1, -1);
+        };
+        view->scrollToTop();
+        QCOMPARE(view->whitespaceErrorAt(pointAt(QStringLiteral("+4  "), 3)), QStringLiteral("Trailing white space"));
+        QCOMPARE(view->whitespaceErrorAt(pointAt(QStringLiteral("+4  "), 1)), QString());
+        QCOMPARE(view->whitespaceErrorAt(pointAt(QStringLiteral("+ \tindented"), 1)),
+                 QStringLiteral("Space before a tab in the indent"));
+        QCOMPARE(view->whitespaceErrorAt(pointAt(QStringLiteral("+TWO") + cr, 4)),
+                 QStringLiteral("Carriage return: the line ends with CRLF"));
+        QCOMPARE(view->whitespaceErrorAt(pointAt(QStringLiteral("-a b"), 2)), QString());   // removed lines aren't checked
+        shot(&w, QStringLiteral("whitespace-errors"));
+        QCOMPARE(DiffView::whitespaceErrorRanges(QStringLiteral("  \t x\t ")), (QList<QPair<int, int>>{{0, 2}, {5, 2}}));
+        QCOMPARE(DiffView::whitespaceErrorRanges(QStringLiteral(" \t ")), (QList<QPair<int, int>>{{0, 3}}));
+
+        // The marks can be turned off.
+        auto *marks = child<QAction>(&w, "whitespaceErrors");
+        marks->trigger();
+        QVERIFY(!st.whitespaceErrors && !view->whitespaceErrors());
+        QCOMPARE(view->whitespaceErrorAt(pointAt(QStringLiteral("+4  "), 3)), QString());
+        marks->trigger();
+        QVERIFY(view->whitespaceErrors());
+
+        // White space options in the ⋯ menu, -b also on the toolbar.
+        child<QAction>(&w, "ignoreSpaceAtEol")->trigger();
+        QTRY_VERIFY(!diffText(&w).contains(QStringLiteral("+4  ")));
+        QVERIFY(st.ignoreSpaceAtEol);
+        QVERIFY(diffText(&w).contains(QStringLiteral("+ab")));
+        child<QAction>(&w, "ignoreAllSpace")->trigger();
+        QTRY_VERIFY(!diffText(&w).contains(QStringLiteral("+ab")));
+        QVERIFY(st.ignoreAllSpace);
+        child<QAction>(&w, "ignoreAllSpace")->trigger();
+        child<QAction>(&w, "ignoreSpaceAtEol")->trigger();
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+4  ")));
+        child<QToolButton>(&w, "ignoreSpace")->click();
+        QVERIFY(child<QAction>(&w, "ignoreSpaceAction")->isChecked());
+        QTRY_VERIFY(!diffText(&w).contains(QStringLiteral("+4  ")));
+        child<QAction>(&w, "ignoreSpaceAction")->trigger();
+        QVERIFY(!child<QToolButton>(&w, "ignoreSpace")->isChecked());
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+4  ")));
+
+        // The algorithm.
+        child<Choice>(&w, "diffAlgorithm")->setCurrentIndex(2);
+        QCOMPARE(st.diffAlgorithm, 2);
+        child<QAction>(&w, "indentHeuristic")->trigger();
+        QVERIFY(st.indentHeuristic);
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+ab")));
+        child<Choice>(&w, "diffAlgorithm")->setCurrentIndex(0);
+        child<QAction>(&w, "indentHeuristic")->trigger();
+        w.close();
+    }
+
     void expandContextMarkdown() {
         // A Markdown file changed at lines 3 and 30 of 40: 20 unchanged lines between the hunks
         // (one with bold text), 7 after the last one.

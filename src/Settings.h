@@ -42,7 +42,13 @@ struct Settings {
     bool sideBySide = false;          // diff pane: old and new side by side
     int fileListMode = 0;             // file list of changes: 0 flat, 1 grouped by folder, 2 tree
     int diffContext = 3;
-    bool ignoreSpace = false;
+    bool ignoreSpace = false;         // -b
+    bool ignoreAllSpace = false;      // -w
+    bool ignoreSpaceAtEol = false;
+    bool ignoreBlankLines = false;
+    int diffAlgorithm = 0;            // LineCompare::Algorithm: 0 Myers, 1 minimal, 2 patience
+    bool indentHeuristic = false;
+    bool whitespaceErrors = true;     // diff pane: mark white space errors on added lines (git diff --check)
     bool onlySelectedFiles = false;   // the diff shows only the files selected in the file list
     int wordDiff = 0;            // 0 line diff, 1 markup words, 2 color words
     int submoduleDiff = 1;       // DiffOptions::Submodules: 0 summary, 1 commits, 2 full diff

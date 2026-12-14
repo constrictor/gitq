@@ -1,6 +1,7 @@
 // Producing textual diffs (git-compatible format) with libgit2.
 #pragma once
 
+#include "git/LineCompare.h"
 #include "git/Oid.h"
 
 #include <QHash>
@@ -22,7 +23,7 @@ struct DiffOptions {
     };
 
     int context = 3;
-    bool ignoreSpaceChange = false;   // git diff -b
+    LineCompare compare;              // algorithm and white space options
     bool detectRenames = true;
     QStringList paths;                // limit to these repo-relative paths (empty: all)
     int submodules = SubmoduleSummary;

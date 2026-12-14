@@ -138,6 +138,11 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   context, ignore space change,
   line / markup words / color words, diff search (finds as you type; arrows or Ctrl-R / Ctrl-S for the
   previous / next match); the ⋯ menu wraps long lines and chooses how submodule changes are shown.
+  It also has git diff's other white space options (ignore all white space, white space at line
+  ends, blank lines) and its algorithms (Myers, minimal, patience, and the indent heuristic); hunks
+  of such diffs are staged as shown, changes in white space only staying as they are. Added lines'
+  white space errors are marked as `git diff --check` finds them (trailing white space, a space
+  before a tab in the indent, a carriage return, which is always shown as ␍); the ⋯ menu turns that off.
 - File list (a tree view) in four modes: *Flat* lists the changed files (scrolls to the file, tracks
   the file on screen), *Grouped* puts them under a node per folder, *Tree* under nested folders,
   *Full tree* browses all files of the commit in nested folders (file contents); each changed file has a status badge and its added /

@@ -94,6 +94,9 @@ gitq fills the gap with a fast, focused history browser that:
   the nearest tags before/after it (computed in the background).
 - Unified or side-by-side diff with configurable context and whitespace handling, word-level diff
   modes, syntax highlighting, and views of the old or new file version. Merge commits show a combined diff.
+- git diff's line matching options: ignore space change / all white space / white space at line
+  ends / blank lines, the Myers, minimal and patience algorithms and the indent heuristic; hunk
+  staging works with all of them. White space errors on added lines (`git diff --check`) are marked.
 - Unchanged lines left out of a two-way diff (before the first hunk, between hunks, after the last
   one) can be shown where they are, 20 at a time from either side or all at once; a file's whole
   text from the diff menu. They are read from the file's two versions when first wanted and shown

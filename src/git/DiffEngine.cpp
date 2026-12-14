@@ -56,11 +56,23 @@ struct StrArray {
     }
 };
 
+uint32_t compareFlags(const LineCompare &c) {
+    uint32_t flags = 0;
+    if (c.algorithm == LineCompare::Patience) flags |= GIT_DIFF_PATIENCE;
+    else if (c.algorithm == LineCompare::Minimal) flags |= GIT_DIFF_MINIMAL;
+    if (c.indentHeuristic) flags |= GIT_DIFF_INDENT_HEURISTIC;
+    if (c.ignoreAllSpace) flags |= GIT_DIFF_IGNORE_WHITESPACE;
+    if (c.ignoreSpaceChange) flags |= GIT_DIFF_IGNORE_WHITESPACE_CHANGE;
+    if (c.ignoreSpaceAtEol) flags |= GIT_DIFF_IGNORE_WHITESPACE_EOL;
+    if (c.ignoreBlankLines) flags |= GIT_DIFF_IGNORE_BLANK_LINES;
+    return flags;
+}
+
 git_diff_options makeOptions(const DiffOptions &o, StrArray &spec, bool reverse = false) {
     git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
     opts.context_lines = uint32_t(qMax(0, o.context));
     opts.interhunk_lines = 0;
-    if (o.ignoreSpaceChange) opts.flags |= GIT_DIFF_IGNORE_WHITESPACE_CHANGE;
+    opts.flags |= compareFlags(o.compare);
     if (reverse) opts.flags |= GIT_DIFF_REVERSE;
     opts.pathspec = spec.arr;
     return opts;
@@ -527,7 +539,7 @@ FileDiff DiffEngine::combinedFileDiff(const QString &path, const QList<QByteArra
 
     git_diff_options dopts = GIT_DIFF_OPTIONS_INIT;
     dopts.context_lines = 0;
-    if (o.ignoreSpaceChange) dopts.flags |= GIT_DIFF_IGNORE_WHITESPACE_CHANGE;
+    dopts.flags |= compareFlags(o.compare);
 
     for (int i = 0; i < n; ++i) {
         HunkCollector hc;
