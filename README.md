@@ -70,8 +70,10 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   command line's revisions) by default; pick all branches, all refs, or one local branch, remote
   branch or tag from a list with a filter field (type to filter, Up / Down and Return to pick). The
   choice replaces only the revisions of the view shown, so its paths, authors and dates still apply;
-  each tab keeps its choice across restarts. A ref label's menu offers *Show this branch's commits*
-  too, and if the branch shown is removed the list goes back to the view's commits.
+  with another branch, a remote branch or a tag chosen, the local changes rows aren't listed (they
+  go with the branch checked out); each tab keeps its choice across restarts. A ref label's menu
+  offers *Show this branch's commits* too, and if the branch shown is removed the list goes back to
+  the view's commits.
 - Multi-line commit list (View menu): author and date under the headline, the commit id at the top
   right (shortened when the row is narrow).
 - Range of commits: Shift+click (or drag) in the commit list selects a continuous range of rows and

@@ -160,20 +160,28 @@ RefSet Repository::loadRefs() const {
         set.byCommit.insert(info.commit, int(set.refs.size() - 1));
     }
 
-    git_reference *head = nullptr;
-    if (git_repository_head(&head, m_repo.get()) == 0) {
-        RefPtr guard(head);
-        if (git_reference_is_branch(head))
-            set.headBranch = QString::fromUtf8(git_reference_shorthand(head));
+    set.head = head(&set.headBranch);
+    return set;
+}
+
+Oid Repository::head(QString *branch) const {
+    if (branch) branch->clear();
+    Oid id;
+    git_reference *ref = nullptr;
+    if (git_repository_head(&ref, m_repo.get()) == 0) {
+        RefPtr guard(ref);
+        if (branch && git_reference_is_branch(ref)) *branch = QString::fromUtf8(git_reference_shorthand(ref));
         git_object *obj = nullptr;
-        if (git_reference_peel(&obj, head, GIT_OBJECT_COMMIT) == 0) {
-            set.head = Oid(git_object_id(obj));
+        if (git_reference_peel(&obj, ref, GIT_OBJECT_COMMIT) == 0) {
+            id = Oid(git_object_id(obj));
             git_object_free(obj);
+        } else {
+            git_error_clear();
         }
     } else {
         git_error_clear();
     }
-    return set;
+    return id;
 }
 
 Oid Repository::resolveCommit(const QString &spec, QString *error) const {

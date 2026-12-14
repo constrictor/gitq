@@ -18,6 +18,10 @@ When the work tree differs from `HEAD`, the commit list starts with up to two ro
 Only the staged changes are committed. The rows are kept apart on purpose: the staged row shows
 exactly what the next commit will contain.
 
+The rows show when `HEAD` is among the commits listed, as in gitk. They go with the branch checked
+out: with another branch, a remote branch or a tag chosen in the branch chip, they aren't shown,
+even if that branch contains `HEAD`.
+
 Untracked files (not ignored by `.gitignore`) are listed in the unstaged row with a blue `?`
 badge, and on their own make the row appear. Preferences ▸ *Show untracked files in local changes*
 turns this off (gitk's behaviour).

@@ -135,6 +135,7 @@ private:
     struct LocalState {
         bool index = false, workdir = false;   // local changes rows that should exist
         Oid head;
+        QString headBranch;
         StagedSummary staged;
     };
     struct LocalOpJob {
@@ -159,6 +160,10 @@ private:
     void chooseBranch(const QString &spec);
     // The ref the branch picker chose is gone: back to the view's revisions (and say so).
     bool dropMissingBranch();
+    // Whether the local changes rows may be listed with the branch picker's choice. They belong to
+    // the branch checked out: not with another branch, a remote branch or a tag chosen, even one
+    // with HEAD among its commits.
+    bool choiceShowsLocalChanges() const;
     // The refs the commit list labels: the repository's, and a label for each extra tip.
     RefSet modelRefs() const;
     // A commit from the reflog: selected in the list, which first gets it as an extra tip (labelled

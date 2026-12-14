@@ -43,6 +43,9 @@ public:
     unsigned submoduleStatus(const QString &path) const;
 
     RefSet loadRefs() const;
+    // The commit HEAD points to (null if unborn); `branch`, if given, gets the short name of the
+    // branch checked out (empty if detached or unborn).
+    Oid head(QString *branch = nullptr) const;
     // Resolve a revision expression to a commit id. Returns null Oid if not found.
     Oid resolveCommit(const QString &spec, QString *error = nullptr) const;
     CommitPtr lookupCommit(const Oid &id) const;

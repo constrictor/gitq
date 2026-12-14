@@ -2305,6 +2305,50 @@ private slots:
         QSettings().remove(QStringLiteral("session"));
     }
 
+    // The local changes rows go with the branch checked out: not with another branch or a tag
+    // chosen in the branch picker, even one with HEAD among its commits.
+    void branchPickerLocalChanges() {
+        QSettings().remove(QStringLiteral("session"));
+        test::TestRepo r;
+        r.commit("Initial commit", {{"README", "hello\n"}});
+        r.git({"tag", "v1"});
+        r.git({"branch", "other"});
+        r.git({"checkout", "-q", "-b", "topic"});
+        r.commit("Add topic", {{"topic.c", "topic\n"}});   // HEAD (master) is among topic's commits
+        r.git({"checkout", "-q", "master"});
+        r.write("README", "edited\n");
+
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        QCOMPARE(model(&w)->rowCount(), 2);
+        QVERIFY(model(&w)->commitAt(0)->id.isWorkdir());
+        RepoTab *tab = w.currentTab();
+        // Chooses `spec`; the list shows `commits` commits, with the local changes row if `local`.
+        auto choose = [&](const QString &spec, const QString &tip, int commits, bool local) {
+            tab->setBranch(spec);
+            QTRY_COMPARE(selectedId(&w), tip);   // the local changes rows come first, if any
+            QTRY_COMPARE(model(&w)->rowCount(), commits + (local ? 1 : 0));
+            QCOMPARE(model(&w)->rowOf(Oid::workdirId()) >= 0, local);
+        };
+        choose(QStringLiteral("refs/heads/topic"), r.rev("topic"), 2, false);
+        choose(QStringLiteral("refs/tags/v1"), r.rev("master"), 1, false);
+        choose(QStringLiteral("refs/heads/other"), r.rev("master"), 1, false);
+        // The current branch by name, all branches, all refs.
+        choose(QStringLiteral("refs/heads/master"), r.rev("master"), 1, true);
+        choose(BranchPicker::branchesSpec(), r.rev("master"), 2, true);
+        choose(BranchPicker::allSpec(), r.rev("master"), 2, true);
+
+        // The branch shown is checked out outside gitq, at the same commit: the rows come back.
+        choose(QStringLiteral("refs/heads/other"), r.rev("master"), 1, false);
+        r.git({"checkout", "-q", "other"});
+        tab->refreshLocalChanges();
+        QTRY_COMPARE(model(&w)->rowCount(), 2);
+        QVERIFY(model(&w)->commitAt(0)->id.isWorkdir());
+        QSettings().remove(QStringLiteral("session"));
+    }
+
     void dockablePanes() {
         auto reset = [](QWidget *w) {
             for (QAction *a : w->findChildren<QAction *>())

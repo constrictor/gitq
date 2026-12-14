@@ -752,7 +752,7 @@ LogOptions RepoTab::currentOptions(QString *error, QString *viewRevisions) {
         else o.revisions << m_branch;
     }
     for (const ExtraTip &t : std::as_const(m_extraTips)) o.extraTips << t.id;
-    o.showLocalChanges = Settings::instance().showLocalChanges;
+    o.showLocalChanges = Settings::instance().showLocalChanges && choiceShowsLocalChanges();
     o.showUntracked = Settings::instance().showUntracked;
     return o;
 }
@@ -881,6 +881,13 @@ bool RepoTab::dropMissingBranch() {
     emit statusMessage(tr("%1 no longer exists: the list shows the view's commits again").arg(name), 10000);
     emit branchChanged();
     return true;
+}
+
+bool RepoTab::choiceShowsLocalChanges() const {
+    // The view's revisions, HEAD, all branches or all refs: wherever HEAD is among the commits
+    // (LogLoader decides).
+    if (!m_branch.startsWith(QLatin1String("refs/"))) return true;
+    return !m_refs.headBranch.isEmpty() && m_branch == QLatin1String("refs/heads/") + m_refs.headBranch;
 }
 
 void RepoTab::chooseBranch(const QString &spec) {
@@ -2022,7 +2029,7 @@ void RepoTab::refreshLocalChanges() {
         try {
             Repository repo = Repository::open(path);
             repo.localChanges(&st.index, &st.workdir, untracked);
-            st.head = repo.resolveCommit(QStringLiteral("HEAD"));
+            st.head = repo.head(&st.headBranch);
             st.staged = Ops::stagedSummary(repo);
         } catch (const GitError &) {
         }
@@ -2043,7 +2050,9 @@ void RepoTab::onLocalStateReady() {
     const auto settle = qScopeGuard([this] { settleLocalOp(); });
     if (m_commitPane) m_commitPane->setStaged(st.staged);
     if (m_loader->isRunning()) return;   // the load in progress shows the current state
-    if (st.head != m_refs.head) {         // committed, checked out or reset outside gitq
+    // Committed, checked out or reset outside gitq (another branch checked out at the same commit
+    // changes which branch the local changes rows go with).
+    if (st.head != m_refs.head || st.headBranch != m_refs.headBranch) {
         startLoad(true);
         return;
     }
