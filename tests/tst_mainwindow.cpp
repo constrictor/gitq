@@ -1783,6 +1783,65 @@ private slots:
         w.close();
     }
 
+    void headerChips() {
+        test::TestRepo r;
+        auto setExec = [&](const QString &file, bool on) {
+            const QString path = QDir(r.path()).filePath(file);
+            const auto exe = QFileDevice::ExeOwner | QFileDevice::ExeUser | QFileDevice::ExeGroup | QFileDevice::ExeOther;
+            QVERIFY(QFile::setPermissions(path, on ? QFile::permissions(path) | exe : QFile::permissions(path) & ~exe));
+        };
+        r.write("run.sh", "echo hi\n");
+        r.write("tool.sh", "x\n");
+        r.write("old.txt", textLines("line", 10));
+        r.write("same.txt", "same\n");
+        setExec("tool.sh", true);
+        r.commit("Base");
+        // run.sh made executable, tool.sh no longer (and changed), old.txt renamed and changed,
+        // same.txt renamed as it is, new.sh added executable.
+        setExec("run.sh", true);
+        setExec("tool.sh", false);
+        r.write("tool.sh", "y\n");
+        r.git({"mv", "old.txt", "new.txt"});
+        r.write("new.txt", textLines("line", 10).replace("line 5", "line five"));
+        r.git({"mv", "same.txt", "moved.txt"});
+        r.write("new.sh", "new\n");
+        setExec("new.sh", true);
+        const QString id = r.commit("Modes and renames");
+
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        selectId(&w, id);
+        auto *view = child<DiffView>(&w, "diffView");
+        QTRY_COMPARE(view->headerChips("run.sh"), QStringList{"+x"});
+        QCOMPARE(view->headerChips("tool.sh"), QStringList{QStringLiteral("−x")});
+        QCOMPARE(view->headerChips("new.sh"), QStringList{"executable"});
+        QCOMPARE(view->headerChips("moved.txt"), QStringList{"renamed 100%"});
+        QCOMPARE(view->headerChips("new.txt").size(), 1);
+        QVERIFY(view->headerChips("new.txt").first().startsWith("renamed "));
+        QVERIFY(view->headerChips("new.txt").first().endsWith("%"));
+        // The lines the chips stand for are gone; files with nothing else to show say so.
+        const QString text = diffText(&w);
+        for (const char *gone : {"old mode", "new mode", "new file mode", "similarity index", "rename from", "rename to"})
+            QVERIFY2(!text.contains(QLatin1String(gone)), gone);
+        QCOMPARE(text.count(QStringLiteral("No changes to the content")), 2);   // run.sh and moved.txt
+        QVERIFY(text.contains(QStringLiteral("+line five")));
+
+        // Each chip's tooltip says what it means.
+        view->scrollToFile("run.sh");
+        QTRY_VERIFY(!view->headerChip("run.sh", 0).isNull());
+        const QPoint at = view->headerChip("run.sh", 0).center().toPoint();
+        QHelpEvent help(QEvent::ToolTip, at, view->viewport()->mapToGlobal(at));
+        QApplication::sendEvent(view->viewport(), &help);
+        QCOMPARE(QToolTip::text(), QStringLiteral("Made executable (mode 100644 → 100755)"));
+        QToolTip::hideText();
+        view->scrollToFile("moved.txt");
+        QTRY_VERIFY(!view->headerChip("moved.txt", 0).isNull());
+        shot(&w, QStringLiteral("header-chips"));
+        w.close();
+    }
+
     void expandContextMarkdown() {
         // A Markdown file changed at lines 3 and 30 of 40: 20 unchanged lines between the hunks
         // (one with bold text), 7 after the last one.

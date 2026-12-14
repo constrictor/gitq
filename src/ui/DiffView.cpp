@@ -70,6 +70,27 @@ QString expandTabs(const QString &s) {
     return out;
 }
 
+// The font of a file header bar's chips: the UI font, a little smaller.
+QFont chipFont() {
+    QFont f = Settings::instance().uiFont;
+    if (f.pointSizeF() > 0) f.setPointSizeF(f.pointSizeF() * 0.88);
+    else f.setPixelSize(qMax(6, int(f.pixelSize() * 0.88)));
+    return f;
+}
+
+// An extended header line of a two-way diff that the file's header bar shows instead: as its
+// title (renames, copies), its status badge (new / deleted file) or a chip (see chipsOf()).
+bool shownOnHeaderBar(const QString &line) {
+    static const QStringList prefixes = {
+        QStringLiteral("old mode "),      QStringLiteral("new mode "),         QStringLiteral("new file mode "),
+        QStringLiteral("deleted file mode "), QStringLiteral("similarity index "), QStringLiteral("rename from "),
+        QStringLiteral("rename to "),     QStringLiteral("copy from "),        QStringLiteral("copy to "),
+    };
+    for (const QString &prefix : prefixes)
+        if (line.startsWith(prefix)) return true;
+    return false;
+}
+
 // What stands for a carriage return in the text shown: QTextCursor::insertText() would take it
 // for a line break.
 constexpr QChar kCarriageReturn(0x240d);   // ␍
@@ -1311,7 +1332,7 @@ DiffView::HeaderLayout DiffView::headerLayout(const QRectF &r, const FileHeader 
 
     // The path, directory dimmed and file name in bold, then the copy button.
     constexpr double gap = 4;
-    const double avail = headerRightParts(nullptr, r, h) - x - gap - s;
+    double avail = headerRightParts(nullptr, r, h) - x - gap - s;
     if (avail <= 10) return l;
     QFont bold = font;
     bold.setBold(true);
@@ -1319,7 +1340,19 @@ DiffView::HeaderLayout DiffView::headerLayout(const QRectF &r, const FileHeader 
     const int slash = int(h.title.lastIndexOf(QLatin1Char('/')));
     QString dir = h.plainTitle || h.title.contains(QStringLiteral(" → ")) || slash < 0 ? QString() : h.title.left(slash + 1);
     QString name = dir.isEmpty() ? h.title : h.title.mid(slash + 1);
-    const double nw = bm.horizontalAdvance(name);
+    double nw = bm.horizontalAdvance(name);
+    // The chips after the copy button: if there is room for them all and the name (or some of it).
+    QList<double> chipWidths;
+    if (!h.chips.isEmpty() && !h.plainTitle) {
+        const QFontMetricsF cm(chipFont(), viewport());
+        double chipsWidth = 6;
+        for (const FileHeader::Chip &c : h.chips) {
+            chipWidths << cm.horizontalAdvance(c.text) + 14;
+            chipsWidth += chipWidths.last() + 5;
+        }
+        if (avail - chipsWidth >= qMin(nw, 80.0)) avail -= chipsWidth;
+        else chipWidths.clear();
+    }
     if (nw >= avail) {
         name = bm.elidedText(name, Qt::ElideLeft, avail);
         dir.clear();
@@ -1330,6 +1363,12 @@ DiffView::HeaderLayout DiffView::headerLayout(const QRectF &r, const FileHeader 
     l.name = name;
     l.dirWidth = fm.horizontalAdvance(dir);
     l.copy = QRectF(x + l.dirWidth + bm.horizontalAdvance(name) + gap, cy - s / 2, s, s);
+    const double ch = qMax(10.0, s - 3);
+    double cx = l.copy.right() + 6;
+    for (double w : std::as_const(chipWidths)) {
+        l.chips << QRectF(cx, cy - ch / 2, w, ch);
+        cx += w + 5;
+    }
     return l;
 }
 
@@ -1399,6 +1438,15 @@ void DiffView::paintFileHeader(QPainter *p, const QRectF &r, const FileHeader &h
         const double nameX = l.pathX + l.dirWidth;
         p->drawText(QRectF(nameX, r.top(), l.copy.left() - nameX, r.height()), Qt::AlignVCenter, l.name);
         if (auto b = copyButton(r, h)) paintButton(p, *b, bg);
+        p->setFont(chipFont());
+        for (int i = 0; i < l.chips.size() && i < h.chips.size(); ++i) {
+            const QRectF c = l.chips[i];
+            p->setPen(Settings::mix(fg, bg, 0.3));
+            p->setBrush(Settings::mix(bg, fg, 0.06));
+            p->drawRoundedRect(c.adjusted(0.5, 0.5, -0.5, -0.5), c.height() / 2, c.height() / 2);
+            p->setPen(Settings::mix(fg, bg, 0.15));
+            p->drawText(c, Qt::AlignCenter, h.chips[i].text);
+        }
     }
     p->restore();
 }
@@ -1496,6 +1544,10 @@ bool DiffView::viewportEvent(QEvent *e) {
             return true;
         }
         if (const QString tip = markdownTip(he->pos()); !tip.isEmpty()) {
+            QToolTip::showText(he->globalPos(), tip, viewport());
+            return true;
+        }
+        if (const QString tip = chipTipAt(he->pos()); !tip.isEmpty()) {
             QToolTip::showText(he->globalPos(), tip, viewport());
             return true;
         }
@@ -1709,6 +1761,111 @@ double DiffView::changedWords(const QString &oldText, const QString &newText, in
     return 2.0 * same / total;
 }
 
+QList<DiffView::FileHeader::Chip> DiffView::chipsOf(const FileDiff &f) {
+    if (f.numParents > 1 || !f.title.isEmpty()) return {};
+    QString oldMode, newMode, newFileMode, similarity;
+    for (const QString &l : f.lines) {
+        if (l.startsWith(QLatin1String("@@"))) break;
+        if (l.startsWith(QLatin1String("old mode "))) oldMode = l.mid(9);
+        else if (l.startsWith(QLatin1String("new mode "))) newMode = l.mid(9);
+        else if (l.startsWith(QLatin1String("new file mode "))) newFileMode = l.mid(14);
+        else if (l.startsWith(QLatin1String("similarity index "))) similarity = l.mid(17);
+    }
+    auto kind = [](const QString &mode) {
+        return mode == QLatin1String("100755")   ? tr("executable")
+               : mode == QLatin1String("120000") ? tr("symlink")
+               : mode == QLatin1String("160000") ? tr("submodule")
+               : mode == QLatin1String("100644") ? tr("file")
+                                                 : mode;
+    };
+    QList<FileHeader::Chip> chips;
+    if (!similarity.isEmpty() && (f.status == QLatin1Char('R') || f.status == QLatin1Char('C'))) {
+        const bool renamed = f.status == QLatin1Char('R');
+        const bool same = similarity == QLatin1String("100%");
+        QString tip = renamed ? (same ? tr("Renamed from %1, unchanged") : tr("Renamed from %1, %2 similar"))
+                              : (same ? tr("A copy of %1, unchanged") : tr("A copy of %1, %2 similar"));
+        tip = same ? tip.arg(f.oldPath) : tip.arg(f.oldPath, similarity);
+        chips.append({(renamed ? tr("renamed %1") : tr("copied %1")).arg(similarity), tip});
+    }
+    if (!oldMode.isEmpty() && !newMode.isEmpty()) {
+        const QString modes = QStringLiteral("%1 → %2").arg(oldMode, newMode);
+        if (oldMode == QLatin1String("100644") && newMode == QLatin1String("100755"))
+            chips.append({QStringLiteral("+x"), tr("Made executable (mode %1)").arg(modes)});
+        else if (oldMode == QLatin1String("100755") && newMode == QLatin1String("100644"))
+            chips.append({QStringLiteral("−x"), tr("No longer executable (mode %1)").arg(modes)});
+        else
+            chips.append({QStringLiteral("%1 → %2").arg(kind(oldMode), kind(newMode)), tr("Mode %1").arg(modes)});
+    }
+    if (newFileMode == QLatin1String("100755") || newFileMode == QLatin1String("120000"))
+        chips.append({kind(newFileMode), tr("A new file, mode %1").arg(newFileMode)});
+    return chips;
+}
+
+void DiffView::addFileMetaLines(const FileDiff &f, const DiffLineInfo &fileMeta) {
+    const bool twoWay = f.numParents <= 1 && f.title.isEmpty();
+    bool shown = false, hunks = false;
+    for (const QString &line : f.lines) {
+        if (line.startsWith(QLatin1String("@@"))) {
+            hunks = true;
+            break;
+        }
+        if (line.startsWith(QLatin1String("diff --")) || line.startsWith(QLatin1String("--- ")) ||
+            line.startsWith(QLatin1String("+++ ")))
+            continue;
+        if (f.image && line.startsWith(QLatin1String("Binary files "))) continue;   // the images show it
+        if (twoWay && shownOnHeaderBar(line)) continue;
+        addBodyLine(line, MetaStyle, fileMeta);
+        shown = true;
+    }
+    // A rename or a mode change only.
+    if (!hunks && !shown && !f.image && twoWay && !chipsOf(f).isEmpty())
+        addBodyLine(tr("No changes to the content"), MetaStyle, fileMeta);
+}
+
+QString DiffView::chipTipAt(const QPointF &pos) const {
+    auto tipIn = [&](const QRectF &bar, const FileHeader &h) {
+        const HeaderLayout l = headerLayout(bar, h);
+        for (int i = 0; i < l.chips.size() && i < h.chips.size(); ++i)
+            if (l.chips[i].contains(pos)) return h.chips[i].tip;
+        return QString();
+    };
+    FileHeader sh;
+    const QRectF sticky = stickyHeader(&sh);
+    if (!sticky.isNull() && sticky.contains(pos)) return tipIn(sticky, sh);
+    const QPointF offset = contentOffset();
+    for (QTextBlock b = firstVisibleBlock(); b.isValid(); b = b.next()) {
+        const QRectF r = blockBoundingGeometry(b).translated(offset);
+        if (r.top() > viewport()->height()) break;
+        if (auto fs = m_fileStarts.constFind(b.blockNumber()); fs != m_fileStarts.cend()) {
+            const QRectF bar(0, r.top(), viewport()->width(), r.height());
+            if (bar.contains(pos)) return tipIn(bar, fs.value());
+        }
+    }
+    return {};
+}
+
+QStringList DiffView::headerChips(const QString &path) const {
+    QStringList out;
+    for (const FileHeader &h : m_fileStarts)
+        if (h.path == path)
+            for (const FileHeader::Chip &c : h.chips) out << c.text;
+    return out;
+}
+
+QRectF DiffView::headerChip(const QString &path, int i) const {
+    FileHeader sh;
+    const QRectF sticky = stickyHeader(&sh);
+    if (!sticky.isNull() && sh.path == path) return headerLayout(sticky, sh).chips.value(i);
+    const QPointF offset = contentOffset();
+    for (QTextBlock b = firstVisibleBlock(); b.isValid(); b = b.next()) {
+        const QRectF r = blockBoundingGeometry(b).translated(offset);
+        if (r.top() > viewport()->height()) break;
+        if (auto fs = m_fileStarts.constFind(b.blockNumber()); fs != m_fileStarts.cend() && fs->path == path)
+            return headerLayout(QRectF(0, r.top(), viewport()->width(), r.height()), fs.value()).chips.value(i);
+    }
+    return {};
+}
+
 void DiffView::renderSplitFile(const FileDiff &f, const DiffLineInfo &fileMeta) {
     const QString path = f.path();
     const QList<Gap> gaps = gapsOf(f, expansionFor(f));
@@ -1742,15 +1899,11 @@ void DiffView::renderSplitFile(const FileDiff &f, const DiffLineInfo &fileMeta) 
         if (imagePending) addImageBlock(f, fileMeta);
         imagePending = false;
     };
+    addFileMetaLines(f, fileMeta);
     for (int li = 0; li < f.lines.size(); ++li) {
         const QString &line = f.lines[li];
         if (!inHunks) {
-            if (!line.startsWith(QLatin1String("@@"))) {
-                if (!line.startsWith(QLatin1String("diff --")) && !line.startsWith(QLatin1String("--- ")) &&
-                    !line.startsWith(QLatin1String("+++ ")) && !(f.image && line.startsWith(QLatin1String("Binary files "))))
-                    addBodyLine(line, MetaStyle, fileMeta);
-                continue;
-            }
+            if (!line.startsWith(QLatin1String("@@"))) continue;   // addFileMetaLines()
             placeImage();
             inHunks = true;
         }
@@ -1852,6 +2005,7 @@ void DiffView::renderFile(const FileDiff &f) {
     header.binary = f.binary;
     header.markdown = f.markdown && n == 1;
     header.actions = fileActionsFor(f);
+    header.chips = chipsOf(f);
     f.countChanges(&header.added, &header.removed);
     m_fileStarts.insert(int(m_meta.size()), header);
     DiffLineInfo fileMeta;
@@ -1874,6 +2028,7 @@ void DiffView::renderFile(const FileDiff &f) {
         return;
     }
 
+    addFileMetaLines(f, fileMeta);
     bool inHunks = false;
     int oldNo = 0, newNo = 0;
     QStringList dels, adds;
@@ -1923,18 +2078,9 @@ void DiffView::renderFile(const FileDiff &f) {
     for (int li = 0; li < f.lines.size(); ++li) {
         const QString &line = f.lines[li];
         if (!inHunks) {
-            if (line.startsWith(QLatin1String("@@"))) {
-                placeImage();
-                inHunks = true;
-            } else {
-                if (line.startsWith(QLatin1String("diff --")) || line.startsWith(QLatin1String("--- ")) ||
-                    line.startsWith(QLatin1String("+++ ")))
-                    continue;
-                // The images show what "Binary files differ" would say.
-                if (f.image && n == 1 && line.startsWith(QLatin1String("Binary files "))) continue;
-                addBodyLine(line, MetaStyle, fileMeta);
-                continue;
-            }
+            if (!line.startsWith(QLatin1String("@@"))) continue;   // addFileMetaLines()
+            placeImage();
+            inHunks = true;
         }
         if (line.startsWith(QLatin1String("@@"))) {
             flushRun();
@@ -2371,20 +2517,14 @@ bool DiffView::renderMarkdownFile(const FileDiff &f, const DiffLineInfo &fileMet
         return QStringLiteral("@@ ") + (heading.isEmpty() ? range : heading + QStringLiteral("  ·  ") + range);
     };
 
+    addFileMetaLines(f, fileMeta);
     bool inHunks = false;
     int oldNo = 0, newNo = 0;
     for (int li = 0; li < f.lines.size(); ++li) {
         const QString &line = f.lines[li];
         if (!inHunks) {
-            if (line.startsWith(QLatin1String("@@"))) {
-                inHunks = true;
-            } else {
-                if (line.startsWith(QLatin1String("diff --")) || line.startsWith(QLatin1String("--- ")) ||
-                    line.startsWith(QLatin1String("+++ ")))
-                    continue;
-                addBodyLine(line, MetaStyle, fileMeta);
-                continue;
-            }
+            if (!line.startsWith(QLatin1String("@@"))) continue;   // addFileMetaLines()
+            inHunks = true;
         }
         if (line.startsWith(QLatin1String("@@"))) {
             flushLines();

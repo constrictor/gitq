@@ -90,7 +90,10 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   then the message and the diff. Merges show a combined (`--cc`) diff. Each file starts with a header bar
   (status badge, directory and file name with a button after it that copies the path, +added / −removed
   lines and a five-block bar); the header of the file being read sticks to the top of the pane, and
-  clicking it goes back to the file's start.
+  clicking it goes back to the file's start. Chips after the path stand for git's extended header
+  lines: `+x` / `−x` for a file made executable or no longer, `executable` / `symlink` for such a new
+  file, other mode changes as `file → symlink`, and `renamed 92%` (how similar a renamed file is);
+  their tooltips give the modes. A rename or mode change alone says "No changes to the content".
   Removed and added lines have tinted backgrounds (the text keeps its colour, the +/- marks take the
   line's); in a removed line and the most similar added line the changed words get a stronger tint.
   Code is syntax highlighted by a small built-in highlighter (keywords, types, strings, comments,
