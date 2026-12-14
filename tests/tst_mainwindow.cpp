@@ -1847,6 +1847,53 @@ private slots:
         w.close();
     }
 
+    void markWordEverywhere() {
+        test::TestRepo r;
+        r.commit("Base", {{"a.c", "int m_foo = 1;\nint other;\n"}});
+        const QString id = r.commit("Use m_foo", {{"a.c", "int m_foo = 2;\nint other;\nm_foo++;\nint x_m_foo = m_foo;\nfoo();\n"}});
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        selectId(&w, id);
+        auto *view = child<DiffView>(&w, "diffView");
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+m_foo++;")));
+        auto pointAt = [&](const QString &rowText, int column) {
+            for (QTextBlock b = view->document()->begin(); b.isValid(); b = b.next()) {
+                if (b.text() != rowText) continue;
+                QTextCursor c(b);
+                c.setPosition(b.position() + column);
+                return view->cursorRect(c).center() + QPoint(2, 0);
+            }
+            return QPoint(-1, -1);
+        };
+        // Double-clicking a word marks it as a whole word everywhere: the commit's subject, the
+        // removed and added lines; not in x_m_foo, nor foo alone.
+        QTest::mouseDClick(view->viewport(), Qt::LeftButton, {}, pointAt(QStringLiteral("+m_foo++;"), 2));
+        QCOMPARE(view->markedWord(), QStringLiteral("m_foo"));
+        QCOMPARE(view->markedWordCount(), 5);
+        QCOMPARE(view->markedWordMarks().size(), 5);   // one per row
+        QVERIFY(w.statusBar()->currentMessage().contains(QStringLiteral("5 places")));
+        shot(&w, QStringLiteral("mark-word"));
+        // Kept through another rendering; side by side, both sides of the changed line.
+        child<QToolButton>(&w, "viewSplit")->click();
+        QTRY_VERIFY(view->sideBySide() && diffText(&w).contains(QStringLiteral("int m_foo = 2;")));
+        QTRY_COMPARE(view->markedWordCount(), 5);
+        child<QToolButton>(&w, "viewUnified")->click();
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+m_foo++;")));
+        // Double-clicking it again clears the marks; Esc too.
+        QTest::mouseDClick(view->viewport(), Qt::LeftButton, {}, pointAt(QStringLiteral("+int x_m_foo = m_foo;"), 15));
+        QCOMPARE(view->markedWord(), QString());
+        QCOMPARE(view->markedWordCount(), 0);
+        QVERIFY(view->markedWordMarks().isEmpty());
+        QTest::mouseDClick(view->viewport(), Qt::LeftButton, {}, pointAt(QStringLiteral("+foo();"), 2));
+        QCOMPARE(view->markedWord(), QStringLiteral("foo"));
+        QCOMPARE(view->markedWordCount(), 1);
+        QTest::keyClick(view, Qt::Key_Escape);
+        QCOMPARE(view->markedWord(), QString());
+        w.close();
+    }
+
     void expandContextMarkdown() {
         // A Markdown file changed at lines 3 and 30 of 40: 20 unchanged lines between the hunks
         // (one with bold text), 7 after the last one.

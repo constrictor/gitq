@@ -118,6 +118,7 @@ gitq fills the gap with a fast, focused history browser that:
   read sticks to the top, and a button after the path copies it to the clipboard. Mode changes and
   rename similarity are chips on the bar (`+x`, `renamed 92%`) instead of raw extended header lines.
 - Search within the diff.
+- Double-clicking a word marks it everywhere in the diff (whole words), with marks in the scroll bar.
 - Submodule changes: the submodule's commits between the two recorded commits, and optionally its
   file changes shown inline as files under the submodule's path (by expanding the submodule's node
   in the file list); opening the submodule in its own tab.

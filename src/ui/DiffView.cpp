@@ -27,6 +27,7 @@
 #include <QScrollBar>
 #include <QSyntaxHighlighter>
 #include <QTextBlock>
+#include <QKeyEvent>
 #include <QTextDocument>
 #include <QUrl>
 
@@ -2919,6 +2920,26 @@ void DiffView::updateExtraSelections() {
             }
         }
     }
+    // The marked word, under the search hits.
+    QList<int> marked;
+    m_markedCount = 0;
+    if (!m_markedWord.isEmpty()) {
+        const QRegularExpression re(QStringLiteral("(?<!\\w)%1(?!\\w)").arg(QRegularExpression::escape(m_markedWord)),
+                                    QRegularExpression::UseUnicodePropertiesOption);
+        const QColor bg = markedWordBg();
+        QTextCursor c(document());
+        while (m_markedCount < 5000) {
+            c = document()->find(re, c, QTextDocument::FindCaseSensitively);
+            if (c.isNull()) break;
+            if (m_fileStarts.contains(c.blockNumber())) continue;   // a header bar: painted over
+            ++m_markedCount;
+            if (marked.isEmpty() || marked.last() != c.blockNumber()) marked << c.blockNumber();
+            QTextEdit::ExtraSelection s;
+            s.cursor = c;
+            s.format.setBackground(bg);
+            sels << s;
+        }
+    }
     QList<int> hits;
     if (!m_searchText.isEmpty()) {
         QTextCursor c(document());
@@ -2937,10 +2958,52 @@ void DiffView::updateExtraSelections() {
         }
     }
     setExtraSelections(sels);
-    updateMarkers(hits);
+    updateMarkers(hits, marked);
 }
 
-void DiffView::updateMarkers(const QList<int> &searchHits) {
+QColor DiffView::markedWordBg() {
+    const Settings &st = Settings::instance();
+    return Settings::mix(st.bgColor, st.linkColor, Settings::darkTheme() ? 0.45 : 0.3);
+}
+
+void DiffView::setMarkedWord(const QString &word) {
+    if (word == m_markedWord) return;
+    m_markedWord = word;
+    updateExtraSelections();
+    if (word.isEmpty()) emit statusMessage(QString(), 1);
+    else if (m_markedCount == 1) emit statusMessage(tr("“%1” is in one place; Esc clears the mark").arg(word), 6000);
+    else emit statusMessage(tr("“%1” is in %2 places; Esc clears the marks").arg(word).arg(m_markedCount), 6000);
+}
+
+QList<double> DiffView::markedWordMarks() const {
+    QList<double> out;
+    const QColor c = Settings::instance().linkColor;
+    for (const Marker &m : m_markers)
+        if (m.color == c) out << m.from;
+    return out;
+}
+
+void DiffView::mouseDoubleClickEvent(QMouseEvent *e) {
+    QPlainTextEdit::mouseDoubleClickEvent(e);   // selects the word
+    if (e->button() != Qt::LeftButton || buttonAt(e->position())) return;
+    const QTextCursor c = textCursor();
+    if (m_fileStarts.contains(c.blockNumber())) return;   // a header bar
+    static const QRegularExpression wordRe(QStringLiteral("^\\w+$"), QRegularExpression::UseUnicodePropertiesOption);
+    const QString word = c.selectedText();
+    if (!wordRe.match(word).hasMatch()) return;
+    setMarkedWord(word == m_markedWord ? QString() : word);
+}
+
+void DiffView::keyPressEvent(QKeyEvent *e) {
+    if (e->key() == Qt::Key_Escape && e->modifiers() == Qt::NoModifier && !m_markedWord.isEmpty()) {
+        setMarkedWord(QString());
+        e->accept();
+        return;
+    }
+    QPlainTextEdit::keyPressEvent(e);
+}
+
+void DiffView::updateMarkers(const QList<int> &searchHits, const QList<int> &markedWords) {
     const Settings &st = Settings::instance();
     m_markers.clear();
     const double total = qMax(1, document()->blockCount());
@@ -2968,6 +3031,7 @@ void DiffView::updateMarkers(const QList<int> &searchHits) {
     }
     const QColor file = Settings::mix(st.fgColor, st.bgColor, 0.55);
     for (auto it = m_fileStarts.cbegin(); it != m_fileStarts.cend(); ++it) m_markers.append({it.key() / total, it.key() / total, file});
+    for (int b : markedWords) m_markers.append({b / total, (b + 1) / total, st.linkColor});
     for (int b : searchHits) m_markers.append({b / total, (b + 1) / total, st.currentSearchBgColor});
     verticalScrollBar()->update();
 }
