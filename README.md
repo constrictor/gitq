@@ -135,6 +135,9 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   render them too.
   A strip in the diff's scroll bar marks where the removed, added and moved lines, the files and the
   search hits are.
+  Double-clicking a word marks it wherever it is in the diff, as a whole word (`m_foo`, not in
+  `x_m_foo`), with marks in that strip and the count in the status bar; it stays marked in other
+  diffs until it is double-clicked again or Esc is pressed.
   A gutter shows old and new line numbers (the result's for merges; one column in Tree mode); clicking
   it selects the line, right-clicking it opens the line's menu.
 - Diff tool bar in one compact row: Diff / Old / New version, unified or side-by-side diff, lines of

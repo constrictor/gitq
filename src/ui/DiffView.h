@@ -210,6 +210,14 @@ public:
     // Diff-pane search (gitk's "Search" field).
     void setSearchText(const QString &text);
     bool searchNext(bool backward);
+    // A word marked wherever it is in the diff, as a whole word, with marks in the scroll bar:
+    // double-clicking a word marks it; double-clicking it again, or Esc, clears the marks. It stays
+    // marked in other diffs shown. Empty: none.
+    void setMarkedWord(const QString &word);
+    QString markedWord() const { return m_markedWord; }
+    int markedWordCount() const { return m_markedCount; }   // places marked
+    // The scroll bar strip's marks of the marked word (fractions of the document).
+    QList<double> markedWordMarks() const;
     // Highlight find-bar matches in the comment part.
     void setFindSpec(const FindSpec &spec);
 
@@ -250,6 +258,8 @@ protected:
     void resizeEvent(QResizeEvent *e) override;
     void changeEvent(QEvent *e) override;
     bool viewportEvent(QEvent *e) override;
+    void mouseDoubleClickEvent(QMouseEvent *e) override;
+    void keyPressEvent(QKeyEvent *e) override;
 
 private:
     friend class DiffHighlighter;
@@ -509,7 +519,8 @@ private:
     void renderWordRun(const QStringList &dels, const QStringList &adds, const QString &path, int &oldNo, int &newNo);
     void updateExtraSelections();
     // Marks in the scroll bar: changed lines, file starts, search hits.
-    void updateMarkers(const QList<int> &searchHits);
+    void updateMarkers(const QList<int> &searchHits, const QList<int> &markedWords);
+    static QColor markedWordBg();
     // Line number gutter left of the text.
     int gutterWidth() const;
     void updateGutter();
@@ -591,6 +602,8 @@ private:
     bool m_singleNumberColumn = false;      // file contents (Tree mode): one number per line
     int m_nearbyBlock = -1;                 // block number where nearby refs are inserted
     QString m_searchText;
+    QString m_markedWord;
+    int m_markedCount = 0;
     FindSpec m_findSpec;
     QString m_lastTopFile;
     bool m_quietScroll = false;   // scrolling in steps: report the file on top once done
