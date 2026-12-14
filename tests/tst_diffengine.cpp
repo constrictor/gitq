@@ -328,21 +328,21 @@ private slots:
         Repository repo = r.open();
         // Off unless asked for.
         DiffResult d = DiffEngine::diffCommit(repo, Oid::fromHex(b), DiffOptions());
-        for (const FileDiff &f : d.files) QVERIFY(!f.image && f.oldImage.isEmpty() && f.newImage.isEmpty());
+        for (const FileDiff &f : d.files) QVERIFY(!f.image && f.oldContents.isEmpty() && f.newContents.isEmpty());
 
         DiffOptions o;
         o.images = true;
         d = DiffEngine::diffCommit(repo, Oid::fromHex(b), o);
         QCOMPARE(paths(d), (QStringList{"new.svg", "notes.txt", "pic.png"}));
         QVERIFY(d.files[0].image);
-        QVERIFY(d.files[0].oldImage.isEmpty());   // added
-        QCOMPARE(d.files[0].newImage, QByteArray("<svg/>\n"));
+        QVERIFY(d.files[0].oldContents.isEmpty());   // added
+        QCOMPARE(d.files[0].newContents, QByteArray("<svg/>\n"));
         QVERIFY(!d.files[0].binary);   // SVG is text: its lines are there too
         QVERIFY(!d.files[0].lines.isEmpty());
         QVERIFY(!d.files[1].image);
         QVERIFY(d.files[2].image && d.files[2].binary);
-        QCOMPARE(d.files[2].oldImage, v1);
-        QCOMPARE(d.files[2].newImage, v2);
+        QCOMPARE(d.files[2].oldContents, v1);
+        QCOMPARE(d.files[2].newContents, v2);
 
         // Work tree and index: the new side is the file on disk or the staged blob.
         const QByteArray v3("\x89PNG\r\n\x1a\n\0\0three", 17), v4("\x89PNG\r\n\x1a\n\0\0four", 16);
@@ -353,14 +353,14 @@ private slots:
         d = DiffEngine::diffCommit(repo, Oid::workdirId(), o);
         QCOMPARE(paths(d), (QStringList{"new.svg", "pic.png"}));
         QCOMPARE(d.files[0].status, QChar('D'));
-        QCOMPARE(d.files[0].oldImage, QByteArray("<svg/>\n"));
-        QVERIFY(d.files[0].newImage.isEmpty());
-        QCOMPARE(d.files[1].oldImage, v3);
-        QCOMPARE(d.files[1].newImage, v4);
+        QCOMPARE(d.files[0].oldContents, QByteArray("<svg/>\n"));
+        QVERIFY(d.files[0].newContents.isEmpty());
+        QCOMPARE(d.files[1].oldContents, v3);
+        QCOMPARE(d.files[1].newContents, v4);
         d = DiffEngine::diffCommit(repo, Oid::indexId(), o);
         QCOMPARE(paths(d), (QStringList{"pic.png"}));
-        QCOMPARE(d.files[0].oldImage, v2);
-        QCOMPARE(d.files[0].newImage, v3);
+        QCOMPARE(d.files[0].oldContents, v2);
+        QCOMPARE(d.files[0].newContents, v3);
     }
 
     void imagePaths() {
@@ -368,6 +368,85 @@ private slots:
             QVERIFY2(DiffEngine::isImagePath(p), p);
         for (const char *p : {"a.txt", "png", "b.png.orig", "c.pdf", "dir.png/x.c", ""})
             QVERIFY2(!DiffEngine::isImagePath(p), p);
+    }
+
+    void markdownSides() {
+        test::TestRepo r;
+        const QByteArray pic1("\x89PNG\r\n\x1a\n\0\0one", 15), pic2("\x89PNG\r\n\x1a\n\0\0two!", 16);
+        const QByteArray top("\x89PNG\r\n\x1a\n\0\0top", 15);
+        const QByteArray v1 = "# Doc\n\n![a](img/a.png)\n\ntext\n";
+        r.commit("a", {{"docs/guide.md", v1}, {"docs/img/a.png", pic1}, {"logo.png", top}, {"docs/notes.txt", "n\n"}});
+        // The changed paragraph shows pictures: relative, rooted, by reference, from the web, missing.
+        const QByteArray v2 = "# Doc\n\n![a](img/a.png)\n\ntext ![b](./img/a.png) <img src=\"/logo.png\" width=20>\n"
+                              "![c][ref] ![web](https://example.com/x.png) ![gone](img/none.png)\n"
+                              "![up](../logo.png) [link](img/a.png)\n\n[ref]: <img/a.png>\n";
+        const QString b = r.commit("b", {{"docs/guide.md", v2}, {"docs/notes.txt", "n2\n"}});
+        Repository repo = r.open();
+        DiffResult d = DiffEngine::diffCommit(repo, Oid::fromHex(b), DiffOptions());
+        for (const FileDiff &f : d.files) QVERIFY(!f.markdown && f.oldContents.isEmpty());
+
+        DiffOptions o;
+        o.markdown = true;
+        d = DiffEngine::diffCommit(repo, Oid::fromHex(b), o);
+        QCOMPARE(paths(d), (QStringList{"docs/guide.md", "docs/notes.txt"}));
+        const FileDiff &md = d.files[0];
+        QVERIFY(md.markdown && !md.image);
+        QCOMPARE(md.oldContents, v1);
+        QCOMPARE(md.newContents, v2);
+        QVERIFY(!d.files[1].markdown && d.files[1].newContents.isEmpty());
+        // The hunk covers the whole file: both sides show img/a.png; the new one also logo.png.
+        QCOMPARE(md.oldPictures.keys(), QStringList{"docs/img/a.png"});
+        QCOMPARE(md.oldPictures.value("docs/img/a.png"), pic1);
+        QStringList keys = md.newPictures.keys();
+        keys.sort();
+        QCOMPARE(keys, (QStringList{"docs/img/a.png", "logo.png"}));
+        QCOMPARE(md.newPictures.value("logo.png"), top);
+
+        // Work tree: the file on disk, the pictures on disk; an untracked file has no old side.
+        r.write("docs/img/a.png", pic2);
+        r.write("docs/guide.md", v2 + "more\n");
+        r.write("NEW.markdown", "![x](logo.png)\n");
+        o.includeUntracked = true;
+        d = DiffEngine::diffCommit(repo, Oid::workdirId(), o);
+        QCOMPARE(paths(d), (QStringList{"NEW.markdown", "docs/guide.md", "docs/img/a.png"}));
+        QVERIFY(d.files[0].markdown);
+        QCOMPARE(d.files[0].status, QChar('?'));
+        QVERIFY(d.files[0].oldContents.isEmpty() && d.files[0].oldPictures.isEmpty());
+        QCOMPARE(d.files[0].newContents, QByteArray("![x](logo.png)\n"));
+        QCOMPARE(d.files[0].newPictures.value("logo.png"), top);
+        // Only the last lines are in the hunk: they show logo.png (../ from docs/) and the reference.
+        QCOMPARE(d.files[1].newContents, v2 + "more\n");
+        keys = d.files[1].newPictures.keys();
+        keys.sort();
+        QCOMPARE(keys, (QStringList{"docs/img/a.png", "logo.png"}));
+                QCOMPARE(d.files[1].newPictures.value("docs/img/a.png"), pic2);   // the work tree's version
+        QCOMPARE(d.files[1].oldPictures.value("docs/img/a.png"), pic1);   // the index's
+
+        // The budget: no picture once it is spent.
+        qint64 budget = 3;
+        const QStringList lines{"![a](img/a.png)"};
+        QVERIFY(DiffEngine::markdownPictures(repo, Oid::fromHex(b), "docs/guide.md", lines, lines, &budget).isEmpty());
+        budget = 1000;
+        QCOMPARE(DiffEngine::markdownPictures(repo, Oid::fromHex(b), "docs/guide.md", lines, lines, &budget).size(), 1);
+        QCOMPARE(budget, 1000 - pic1.size());
+    }
+
+    void markdownLinks() {
+        QCOMPARE(DiffEngine::resolveMarkdownLink("docs/guide.md", "img/a.png"), QString("docs/img/a.png"));
+        QCOMPARE(DiffEngine::resolveMarkdownLink("docs/guide.md", "./img/../b.png"), QString("docs/b.png"));
+        QCOMPARE(DiffEngine::resolveMarkdownLink("docs/guide.md", "../logo.png"), QString("logo.png"));
+        QCOMPARE(DiffEngine::resolveMarkdownLink("docs/guide.md", "/logo.png"), QString("logo.png"));
+        QCOMPARE(DiffEngine::resolveMarkdownLink("README.md", "<my pic.png>"), QString("my pic.png"));
+        QCOMPARE(DiffEngine::resolveMarkdownLink("README.md", "my%20pic.png?raw=true#x"), QString("my pic.png"));
+        QCOMPARE(DiffEngine::resolveMarkdownLink("README.md", "../out.png"), QString());   // out of the repository
+        QCOMPARE(DiffEngine::resolveMarkdownLink("README.md", "https://example.com/a.png"), QString());
+        QCOMPARE(DiffEngine::resolveMarkdownLink("README.md", "//example.com/a.png"), QString());
+        QCOMPARE(DiffEngine::resolveMarkdownLink("README.md", "mailto:a@b.c"), QString());
+        QCOMPARE(DiffEngine::resolveMarkdownLink("README.md", "#section"), QString());
+        for (const char *p : {"README.md", "docs/a.markdown", "b.MD", "c.mdown", "d.mkd", "e.mkdn", "f.mdwn"})
+            QVERIFY2(DiffEngine::isMarkdownPath(p), p);
+        for (const char *p : {"md", "a.txt", "notes.md.orig", "dir.md/x.c", ""})
+            QVERIFY2(!DiffEngine::isMarkdownPath(p), p);
     }
 
     void wordDiff() {

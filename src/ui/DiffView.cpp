@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QBuffer>
 #include <QImageReader>
+#include <array>
 #include <cmath>
 #include <QClipboard>
 #include <QContextMenuEvent>
@@ -48,7 +49,7 @@ const QRegularExpression &hunkRe() {
 
 namespace {
 
-enum ObjectKind { SpacerObject = 1, PillObject, IdChipObject, ImageObject };
+enum ObjectKind { SpacerObject = 1, PillObject, IdChipObject, ImageObject, PictureObject };
 constexpr int kObjectType = QTextFormat::UserObject + 1;
 constexpr int kKindProp = QTextFormat::UserProperty + 1;
 constexpr int kIndexProp = QTextFormat::UserProperty + 2;
@@ -112,6 +113,10 @@ public:
         }
         case IdChipObject: return QSizeF(chipWidth(font), h);
         case ImageObject: return QSizeF(1, m_view->imageBlockHeight(format.intProperty(kIndexProp)));   // painted by the view
+        case PictureObject: {
+            const int i = format.intProperty(kIndexProp);
+            return i >= 0 && i < m_view->m_pictures.size() ? QSizeF(m_view->m_pictures[i].size) : QSizeF();
+        }
         }
         return {};
     }
@@ -145,6 +150,29 @@ public:
             const double icon = h * 0.6;
             drawGlyph(p, Glyph::Copy, QRectF(rect.left() + pad + tw + pad * 0.7, rect.top() + (h - icon) / 2, icon, icon),
                       Settings::mix(fg, bg, 0.35));
+            p->restore();
+            break;
+        }
+        case PictureObject: {
+            const int i = format.intProperty(kIndexProp);
+            if (i < 0 || i >= m_view->m_pictures.size()) break;
+            DiffView::Picture &pic = m_view->m_pictures[i];
+            m_view->decodePicture(pic);
+            p->save();
+            if (!pic.image.isNull()) {
+                p->setRenderHint(QPainter::SmoothPixmapTransform, true);
+                p->drawImage(rect, pic.image);
+            } else {
+                // Not readable: an empty frame with a cross.
+                const Settings &st = Settings::instance();
+                p->setRenderHint(QPainter::Antialiasing, true);
+                p->setPen(QPen(Settings::mix(st.bgColor, st.fgColor, 0.35), 1));
+                p->setBrush(Settings::mix(st.bgColor, st.fgColor, 0.05));
+                const QRectF box = rect.adjusted(0.5, 0.5, -0.5, -0.5);
+                p->drawRoundedRect(box, 3, 3);
+                p->drawLine(box.topLeft() + QPointF(4, 4), box.bottomRight() - QPointF(4, 4));
+                p->drawLine(box.topRight() + QPointF(-4, 4), box.bottomLeft() + QPointF(4, -4));
+            }
             p->restore();
             break;
         }
@@ -240,6 +268,10 @@ protected:
             highlightSplit(n, text);
             return;
         }
+        if (auto md = m_view->m_mdRows.constFind(n); md != m_view->m_mdRows.cend()) {
+            highlightMarkdown(n, text, style, m_view->m_mdRowInfo[*md]);
+            return;
+        }
         const int marks = n < m_view->m_markLen.size() ? m_view->m_markLen[n] : 0;
         highlightSyntax(n, text, style, marks);
         switch (style) {
@@ -331,6 +363,144 @@ private:
         return *it;
     }
 
+    // A row of rendered Markdown: the mark and the prefix (indentation, bullets, quote bars) in the
+    // monospace font, the text in the UI font (headings bigger and bold), the spans' formats,
+    // code in the fence's language, then the changed words' tint.
+    void highlightMarkdown(int n, const QString &text, quint8 style, const DiffView::MdRow &row) {
+        using namespace Markdown;
+        const Settings &st = Settings::instance();
+        const Line &l = row.line;
+        const int len = int(text.size());
+        QList<QTextCharFormat> f(len);
+        auto apply = [&](int start, int count, const auto &change) {
+            for (int i = qMax(0, start); i < qMin(len, start + count); ++i) change(f[i]);
+        };
+        const int content = qMin(len, row.offset + l.prefix);
+        // The text's font.
+        const double scale = l.block == Block::Heading ? std::array{1.6, 1.4, 1.2, 1.05, 1.0, 0.95}[qBound(1, l.heading, 6) - 1] : 1.0;
+        QFont ui = st.uiFont;
+        if (scale != 1.0) {
+            if (ui.pointSizeF() > 0) ui.setPointSizeF(ui.pointSizeF() * scale);
+            else ui.setPixelSize(qMax(6, int(ui.pixelSize() * scale)));
+        }
+        if (l.block == Block::Heading) ui.setBold(true);
+        const bool mono = isMonospace(l.block);
+        if (!mono) apply(content, len, [&](QTextCharFormat &c) { c.setFont(ui, QTextCharFormat::FontPropertiesAll); });
+        // Inline code: the monospace font, a little smaller than the text around it.
+        QFont code = m_view->font();
+        if (!mono) {
+            const double size = (ui.pointSizeF() > 0 ? ui.pointSizeF() : ui.pixelSize() * 0.75) * 0.92;
+            if (size > 0) code.setPointSizeF(size);
+            code.setBold(ui.bold());
+        }
+        const QColor fg = st.fgColor, bg = st.bgColor;
+        QColor tint = fg;
+        tint.setAlphaF(Settings::darkTheme() ? 0.13 : 0.08);
+        const QColor dim = Settings::mix(fg, bg, 0.45);
+        for (const Span &s : l.spans) {
+            const int at = row.offset + s.start;
+            switch (s.kind) {
+            case Bold: apply(at, s.len, [](QTextCharFormat &c) { c.setFontWeight(QFont::Bold); }); break;
+            case Italic: apply(at, s.len, [](QTextCharFormat &c) { c.setFontItalic(true); }); break;
+            case Strike: apply(at, s.len, [](QTextCharFormat &c) { c.setFontStrikeOut(true); }); break;
+            case Code:
+                apply(at, s.len, [&](QTextCharFormat &c) {
+                    if (!mono) c.setFont(code, QTextCharFormat::FontPropertiesAll);
+                    c.setBackground(tint);
+                });
+                break;
+            case Link:
+                apply(at, s.len, [&](QTextCharFormat &c) {
+                    c.setForeground(st.linkColor);
+                    c.setFontUnderline(true);
+                });
+                break;
+            case Picture:
+                if (s.missing)
+                    apply(at, s.len, [&](QTextCharFormat &c) {
+                        c.setForeground(dim);
+                        c.setFontItalic(true);
+                        c.setBackground(tint);
+                    });
+                break;
+            case Marker:
+            case Label:
+                apply(at, s.len, [&](QTextCharFormat &c) {
+                    c.setForeground(st.diffHunkColor);
+                    c.setFontWeight(QFont::Bold);
+                });
+                break;
+            case Dim: apply(at, s.len, [&](QTextCharFormat &c) { c.setForeground(dim); }); break;
+            case Border: apply(at, s.len, [&](QTextCharFormat &c) { c.setForeground(Settings::mix(fg, bg, 0.6)); }); break;
+            }
+        }
+        // Code in the fence's language; the block state follows it as for source lines.
+        int prev = previousBlockState();
+        if (prev < 0) prev = 0;
+        int oldState = prev & 0xf, newState = (prev >> 4) & 0xf;
+        const Syntax::Language *lang = l.block == Block::Code && st.syntaxHighlighting ? fenceLanguage(l.language) : nullptr;
+        if (lang && n < m_view->m_meta.size()) {
+            const QChar kind = m_view->m_meta[n].kind;
+            QList<Syntax::Span> spans;
+            if (kind == QLatin1Char('-')) oldState = Syntax::highlightLine(*lang, text, content, oldState, &spans);
+            else if (kind == QLatin1Char('+')) newState = Syntax::highlightLine(*lang, text, content, newState, &spans);
+            else oldState = newState = Syntax::highlightLine(*lang, text, content, newState, &spans);
+            for (const Syntax::Span &sp : std::as_const(spans))
+                apply(sp.start, sp.len, [&](QTextCharFormat &c) {
+                    c.setForeground(Syntax::color(sp.token));
+                    if (sp.token == Syntax::Comment) c.setFontItalic(true);
+                });
+        } else {
+            oldState = newState = 0;
+        }
+        setCurrentBlockState(oldState | (newState << 4));
+        // The +/- mark in the line's colour.
+        const int marks = n < m_view->m_markLen.size() ? m_view->m_markLen[n] : 0;
+        if (style == DiffView::OldStyle || style == DiffView::NewStyle) {
+            const bool old = style == DiffView::OldStyle;
+            const bool moved = (old ? m_view->m_movedOld : m_view->m_movedNew).contains(n);
+            const QColor c = moved ? DiffView::movedColor(old) : old ? st.diffOldColor : st.diffNewColor;
+            apply(0, marks, [&](QTextCharFormat &m) {
+                m.setForeground(c);
+                m.setFontWeight(QFont::Bold);
+            });
+        }
+        for (const auto &r : m_view->m_wordRanges.value(n)) {
+            const QColor wbg = DiffView::wordBg(r.kind == DiffView::OldStyle);
+            apply(r.start, r.len, [&](QTextCharFormat &c) { c.setBackground(wbg); });
+        }
+        // Runs of the same format; pictures keep theirs.
+        for (int i = 0; i < len;) {
+            if (text[i] == QChar::ObjectReplacementCharacter) {
+                ++i;
+                continue;
+            }
+            int j = i + 1;
+            while (j < len && text[j] != QChar::ObjectReplacementCharacter && f[j] == f[i]) ++j;
+            if (f[i].propertyCount() > 0) setFormat(i, j - i, f[i]);
+            i = j;
+        }
+    }
+
+    // The language of a code fence ("cpp", "python", "sh", ...); null if unknown.
+    const Syntax::Language *fenceLanguage(const QString &info) {
+        if (info.isEmpty()) return nullptr;
+        auto it = m_fenceLanguages.constFind(info);
+        if (it != m_fenceLanguages.cend()) return *it;
+        static const QHash<QString, QString> files = {
+            {"c++", "x.cpp"}, {"javascript", "x.js"}, {"typescript", "x.ts"}, {"python", "x.py"}, {"python3", "x.py"},
+            {"shell", "x.sh"}, {"console", "x.sh"}, {"shellsession", "x.sh"}, {"sh-session", "x.sh"}, {"rust", "x.rs"},
+            {"golang", "x.go"}, {"ruby", "x.rb"}, {"perl", "x.pl"}, {"kotlin", "x.kt"}, {"csharp", "x.cs"}, {"c#", "x.cs"},
+            {"objective-c", "x.m"}, {"objc", "x.m"}, {"yaml", "x.yaml"}, {"dockerfile", "Dockerfile"},
+            {"docker", "Dockerfile"}, {"make", "Makefile"}, {"makefile", "Makefile"}, {"cmake", "CMakeLists.txt"},
+            {"haskell", "x.hs"}, {"protobuf", "x.proto"}, {"jsonc", "x.jsonc"}, {"zsh", "x.zsh"}, {"bash", "x.bash"},
+        };
+        const QString key = info.toLower();
+        const Syntax::Language *lang = Syntax::languageFor(files.value(key, QStringLiteral("x.") + key));
+        m_fenceLanguages.insert(info, lang);
+        return lang;
+    }
+
     // A side-by-side row: each side highlighted on its own (following that side's state), then
     // the changed words' tint.
     void highlightSplit(int n, const QString &text) {
@@ -366,6 +536,7 @@ private:
 
     DiffView *m_view;
     QHash<QString, const Syntax::Language *> m_languages;
+    QHash<QString, const Syntax::Language *> m_fenceLanguages;
 };
 
 DiffView::DiffView(QWidget *parent) : QPlainTextEdit(parent) {
@@ -433,6 +604,10 @@ void DiffView::clearAll() {
     m_images.clear();
     m_imageBlocks.clear();
     m_dragImage = -1;
+    m_mdRows.clear();
+    m_mdRowInfo.clear();
+    m_pictures.clear();
+    m_contents.reset();
     m_markers.clear();
     m_nearbyBlock = -1;
     m_lastTopFile.clear();
@@ -748,13 +923,20 @@ void DiffView::paintGutter(QPaintEvent *e) {
         if (n >= m_meta.size() || m_meta[n].kind.isNull()) continue;
         const DiffLineInfo &m = m_meta[n];
         p.setPen(number);
-        const QRectF first(0, r.top(), column - 4, lineH);
+        // Rendered Markdown: centred on the row's first line, which can be taller (a heading, a picture).
+        const double firstH = m_mdRows.contains(n) && b.layout() && b.layout()->lineCount() > 0
+                                  ? qMax(double(lineH), b.layout()->lineAt(0).height())
+                                  : lineH;
+        const QRectF first(0, r.top(), column - 4, firstH);
         if (m_singleNumberColumn) {
             p.drawText(first, Qt::AlignRight | Qt::AlignVCenter, QString::number(m.newLine));
+        } else if (m_splitWidth > 0) {
+            // A unified row among side-by-side ones (rendered Markdown): one number.
+            p.drawText(first, Qt::AlignRight | Qt::AlignVCenter, QString::number(m.newLine > 0 ? m.newLine : m.oldLine));
         } else {
             if (m.oldLine > 0) p.drawText(first, Qt::AlignRight | Qt::AlignVCenter, QString::number(m.oldLine));
             if (m.newLine > 0)
-                p.drawText(QRectF(column, r.top(), column - 4, lineH), Qt::AlignRight | Qt::AlignVCenter,
+                p.drawText(QRectF(column, r.top(), column - 4, firstH), Qt::AlignRight | Qt::AlignVCenter,
                            QString::number(m.newLine));
         }
     }
@@ -817,6 +999,7 @@ void DiffView::paintEvent(QPaintEvent *e) {
                               : style == HunkStyle ? hunkBg
                                                    : QColor();
             if (bg.isValid()) p.fillRect(QRectF(0, r.top(), viewport()->width(), r.height()), bg);
+            if (auto md = m_mdRows.constFind(n); md != m_mdRows.cend()) paintMarkdownRow(&p, r, m_mdRowInfo[*md]);
         }
     }
     QPlainTextEdit::paintEvent(e);
@@ -1137,6 +1320,11 @@ bool DiffView::viewportEvent(QEvent *e) {
                       : b->hunk == ImageOnionSkin ? tr("The new version over the old one: drag the slider to fade from one to the other")
                                                   : tr("Drag across the image: the old version left of the divider, the new one right of it");
                 break;
+            case MarkdownModeButton:
+                tip = b->hunk == 1 ? tr("Show Markdown files rendered: formatted, with their pictures (one row per line, "
+                                        "hunks as in the source)")
+                                   : tr("Show the Markdown source");
+                break;
             case MoveFromLink:
             case MoveToLink: {
                 const MovedBlock &mb = m_moves[b->hunk];
@@ -1146,6 +1334,10 @@ bool DiffView::viewportEvent(QEvent *e) {
                 break;
             }
             }
+            QToolTip::showText(he->globalPos(), tip, viewport());
+            return true;
+        }
+        if (const QString tip = markdownTip(he->pos()); !tip.isEmpty()) {
             QToolTip::showText(he->globalPos(), tip, viewport());
             return true;
         }
@@ -1206,6 +1398,9 @@ void DiffView::rerenderBody() {
     m_images.clear();   // all in the body
     m_imageBlocks.clear();
     m_dragImage = -1;
+    m_mdRows.clear();   // likewise
+    m_mdRowInfo.clear();
+    m_pictures.clear();
     const DiffResult diff = m_lastResult;
     appendDiff(diff);
     verticalScrollBar()->setValue(keep);
@@ -1482,6 +1677,7 @@ void DiffView::renderFile(const FileDiff &f) {
     }
     header.status = f.status;
     header.binary = f.binary;
+    header.markdown = f.markdown && n == 1;
     header.actions = fileActionsFor(f);
     f.countChanges(&header.added, &header.removed);
     m_fileStarts.insert(int(m_meta.size()), header);
@@ -1498,6 +1694,8 @@ void DiffView::renderFile(const FileDiff &f) {
             v->m_curHunkActions = 0;
         }
     } endFile{this};
+    // Rendered Markdown is shown unified, also among side-by-side files.
+    if (header.markdown && markdownRendered() && renderMarkdownFile(f, fileMeta)) return;
     if (m_splitWidth > 0 && n == 1) {
         renderSplitFile(f, fileMeta);
         return;
@@ -1735,29 +1933,473 @@ void DiffView::renderWordRun(const QStringList &dels, const QStringList &adds, c
     oldNo += int(dels.size());
 }
 
-void DiffView::showFileContents(const QString &path, const QString &text) {
+void DiffView::showFileContents(const QString &path, const QString &text, const QHash<QString, QByteArray> &pictures) {
     clearAll();
+    m_contents = Contents{path, text, pictures};
     DiffLineInfo meta;
     meta.path = path;
     FileHeader header;
     header.path = header.title = path;
+    header.markdown = DiffEngine::isMarkdownPath(path) && text.size() <= DiffEngine::kMaxMarkdownBytes;
     m_fileStarts.insert(0, header);
     addBodyLine(path, FileSepStyle, meta);
     QStringList lines = text.split(QLatin1Char('\n'));
     if (!lines.isEmpty() && lines.last().isEmpty()) lines.removeLast();
+    const bool render = header.markdown && markdownRendered();
+    const QList<Markdown::Line> rendered = render ? Markdown::render(lines, {}, [&](const QString &source) {
+        const QString p = DiffEngine::resolveMarkdownLink(path, source);
+        return !p.isEmpty() && pictures.contains(p);
+    }) : QList<Markdown::Line>();
     int no = 1;
-    for (const QString &l : lines) {
+    for (int i = 0; i < lines.size(); ++i) {
         DiffLineInfo m;
         m.path = path;
         m.kind = QLatin1Char(' ');
         m.oldLine = m.newLine = no++;
-        addBodyLine(l, PlainStyle, m);
+        if (render) addMarkdownRow(QString(), rendered[i], false, path, PlainStyle, m, {}, pictures);
+        else addBodyLine(lines[i], PlainStyle, m);
     }
     m_singleNumberColumn = true;
     flushBody();
     updateGutter();
     updateExtraSelections();
     scrollToTop();
+}
+
+// ---- Rendered Markdown ------------------------------------------------------------------------
+
+namespace {
+
+QStringList markdownLines(const QByteArray &data) {
+    QStringList lines = QString::fromUtf8(data).split(QLatin1Char('\n'));
+    if (!lines.isEmpty() && lines.last().isEmpty()) lines.removeLast();
+    return lines;
+}
+
+const QRegularExpression &hunkRangeRe() {
+    static const QRegularExpression re(QStringLiteral("^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@"));
+    return re;
+}
+
+// The text of the heading nearest above line `index` (0-based) of rendered lines, if any.
+QString headingAbove(const QList<Markdown::Line> &lines, int index) {
+    for (int i = qMin(index, int(lines.size()) - 1); i >= 0; --i) {
+        const Markdown::Line &l = lines[i];
+        if (l.block != Markdown::Block::Heading) continue;
+        QString t = l.text.mid(l.prefix);
+        t.remove(QChar::ObjectReplacementCharacter);
+        t = t.simplified();
+        if (!t.isEmpty()) return t.size() > 60 ? t.left(59) + QChar(0x2026) : t;
+    }
+    return {};
+}
+
+constexpr QSize kMaxPicture(640, 240);   // pictures in rendered Markdown are shown at most this big
+
+} // namespace
+
+bool DiffView::markdownRendered() const { return Settings::instance().renderMarkdown; }
+
+void DiffView::setMarkdownRendered(bool on) {
+    Settings &st = Settings::instance();
+    if (st.renderMarkdown == on) return;
+    st.renderMarkdown = on;
+    st.save();
+    rerenderMarkdown();
+}
+
+void DiffView::rerenderMarkdown() {
+    if (m_contents) {
+        const Contents c = *m_contents;
+        const int keep = verticalScrollBar()->value();
+        showFileContents(c.path, c.text, c.pictures);
+        verticalScrollBar()->setValue(keep);
+    } else if (m_hasResult) {
+        rerenderBody();
+    }
+}
+
+bool DiffView::isRendered(const QString &path) const {
+    for (auto it = m_mdRows.cbegin(); it != m_mdRows.cend(); ++it)
+        if (it.key() < m_meta.size() && m_meta[it.key()].path == path) return true;
+    return false;
+}
+
+QStringList DiffView::pictures() const {
+    QStringList out;
+    for (const Picture &p : m_pictures)
+        if (p.natural.isValid() && p.error.isEmpty() && !out.contains(p.path)) out << p.path;
+    return out;
+}
+
+QRectF DiffView::markdownModeButton(const QString &path, bool rendered) const {
+    FileHeader h;
+    const QRectF sticky = stickyHeader(&h);
+    auto find = [&](const QList<Button> &list) {
+        for (const Button &b : list)
+            if (b.action == MarkdownModeButton && b.path == path && b.hunk == int(rendered)) return b.rect;
+        return QRectF();
+    };
+    if (!sticky.isNull() && h.path == path) return find(headerButtons(sticky, h));
+    for (const Button &b : visibleButtons())
+        if (b.action == MarkdownModeButton && b.path == path && b.hunk == int(rendered) &&
+            (sticky.isNull() || !sticky.intersects(b.rect)))
+            return b.rect;
+    return {};
+}
+
+bool DiffView::renderMarkdownFile(const FileDiff &f, const DiffLineInfo &fileMeta) {
+    const bool hasOld = f.status != QLatin1Char('A') && f.status != QLatin1Char('?');
+    const bool hasNew = f.status != QLatin1Char('D');
+    const QStringList olds = hasOld ? markdownLines(f.oldContents) : QStringList();
+    const QStringList news = hasNew ? markdownLines(f.newContents) : QStringList();
+    // The lines of the diff must be the texts' (the work tree may have changed since the diff was
+    // made); the ones shown are rendered.
+    QSet<int> oldWanted, newWanted;
+    {
+        bool inHunks = false;
+        int o = 0, nw = 0;
+        for (const QString &line : f.lines) {
+            if (line.startsWith(QLatin1String("@@"))) {
+                const auto m = hunkRangeRe().match(line);
+                if (!m.hasMatch()) return false;
+                o = m.captured(1).toInt();
+                nw = m.captured(3).toInt();
+                inHunks = true;
+                continue;
+            }
+            if (!inHunks || line.startsWith(QLatin1Char('\\'))) continue;
+            const QChar kind = line.isEmpty() ? QLatin1Char(' ') : line[0];
+            const QString text = line.mid(1);
+            const bool inOld = o >= 1 && o <= olds.size(), inNew = nw >= 1 && nw <= news.size();
+            if (kind == QLatin1Char('-')) {
+                if (!inOld || olds[o - 1] != text) return false;
+                oldWanted.insert(o++ - 1);
+            } else if (kind == QLatin1Char('+')) {
+                if (!inNew || news[nw - 1] != text) return false;
+                newWanted.insert(nw++ - 1);
+            } else {
+                // Ignoring white space, a context line can be either version's.
+                if (!((inNew && news[nw - 1] == text) || (inOld && olds[o - 1] == text))) return false;
+                if (m_mode == ShowOld) {
+                    if (!inOld) return false;
+                    oldWanted.insert(o - 1);
+                } else {
+                    if (!inNew) return false;
+                    newWanted.insert(nw - 1);
+                }
+                ++o;
+                ++nw;
+            }
+        }
+        if (!inHunks) return false;
+    }
+    const QString path = f.path();
+    const QString oldMd = f.oldPath.isEmpty() ? path : f.oldPath, newMd = f.newPath.isEmpty() ? path : f.newPath;
+    auto canShow = [](const QHash<QString, QByteArray> &pictures, const QString &mdPath) {
+        return [&pictures, mdPath](const QString &source) {
+            const QString p = DiffEngine::resolveMarkdownLink(mdPath, source);
+            return !p.isEmpty() && pictures.contains(p);
+        };
+    };
+    const QList<Markdown::Line> oldR = oldWanted.isEmpty() ? QList<Markdown::Line>()
+                                                           : Markdown::render(olds, oldWanted, canShow(f.oldPictures, oldMd));
+    const QList<Markdown::Line> newR = newWanted.isEmpty() ? QList<Markdown::Line>()
+                                                           : Markdown::render(news, newWanted, canShow(f.newPictures, newMd));
+
+    const bool diff = m_mode == ShowDiff;
+    auto row = [&](const Markdown::Line &l, bool old, quint8 style, const DiffLineInfo &meta, const QList<WordRange> &words) {
+        const QString prefix = diff ? QString(meta.kind) + QLatin1Char(' ') : QString();
+        addMarkdownRow(prefix, l, old, old ? oldMd : newMd, style, meta, words, old ? f.oldPictures : f.newPictures);
+    };
+    // A run of removed lines followed by added ones is emitted together, so that each removed
+    // line and the added line paired with it show which words changed (in the rendered text).
+    struct RunLine {
+        const Markdown::Line *line;
+        DiffLineInfo meta;
+        int index;   // in f.lines
+    };
+    QList<RunLine> dels, adds;
+    constexpr int kOffset = 2;   // the mark and a space
+    auto flushLines = [&] {
+        QList<QList<WordRange>> delWords(dels.size()), addWords(adds.size());
+        QStringList olds2, news2;
+        auto content = [](const RunLine &r) { return r.line->text.mid(r.line->prefix); };
+        for (const RunLine &l : std::as_const(dels)) olds2 << (movedLine(l.index) >= 0 ? QString() : content(l));
+        for (const RunLine &l : std::as_const(adds)) news2 << (movedLine(l.index) >= 0 ? QString() : content(l));
+        for (const auto &[i, k] : pairSimilarLines(olds2, news2)) {
+            changedWords(olds2[i], news2[k], 0, &delWords[i], &addWords[k]);
+            for (WordRange &w : delWords[i]) w.start += kOffset + dels[i].line->prefix;
+            for (WordRange &w : addWords[k]) w.start += kOffset + adds[k].line->prefix;
+        }
+        for (int i = 0; i < dels.size(); ++i) {
+            noteMoved(dels[i].index, int(m_meta.size()));
+            row(*dels[i].line, true, OldStyle, dels[i].meta, delWords[i]);
+        }
+        for (int i = 0; i < adds.size(); ++i) {
+            noteMoved(adds[i].index, int(m_meta.size()));
+            row(*adds[i].line, false, NewStyle, adds[i].meta, addWords[i]);
+        }
+        dels.clear();
+        adds.clear();
+    };
+    // A hunk's bar: the heading of the section its first change is in, and the lines it covers.
+    auto hunkLabel = [&](int li, const QRegularExpressionMatch &m) {
+        const int oldStart = m.captured(1).toInt(), newStart = m.captured(3).toInt();
+        const int oldCount = m.capturedLength(2) ? m.captured(2).toInt() : 1;
+        const int newCount = m.capturedLength(4) ? m.captured(4).toInt() : 1;
+        QString heading;
+        int o = oldStart, nw = newStart;
+        for (int k = li + 1; k < f.lines.size() && !f.lines[k].startsWith(QLatin1String("@@")); ++k) {
+            const QString &line = f.lines[k];
+            if (line.startsWith(QLatin1Char('\\'))) continue;
+            const QChar kind = line.isEmpty() ? QLatin1Char(' ') : line[0];
+            if (kind == QLatin1Char('-') && (m_mode != ShowNew || newR.isEmpty())) {
+                heading = headingAbove(oldR, o - 1);
+                break;
+            }
+            if (kind == QLatin1Char('+') && (m_mode != ShowOld || oldR.isEmpty())) {
+                heading = headingAbove(newR, nw - 1);
+                break;
+            }
+            if (kind != QLatin1Char('+')) ++o;
+            if (kind != QLatin1Char('-')) ++nw;
+        }
+        const bool useOld = m_mode == ShowOld || newCount == 0;
+        const int start = useOld ? oldStart : newStart, count = useOld ? oldCount : newCount;
+        QString range = count <= 1 ? tr("line %1").arg(start) : tr("lines %1–%2").arg(start).arg(start + count - 1);
+        if (useOld && m_mode != ShowOld) range = tr("removed: %1").arg(range);
+        return QStringLiteral("@@ ") + (heading.isEmpty() ? range : heading + QStringLiteral("  ·  ") + range);
+    };
+
+    bool inHunks = false;
+    int oldNo = 0, newNo = 0;
+    for (int li = 0; li < f.lines.size(); ++li) {
+        const QString &line = f.lines[li];
+        if (!inHunks) {
+            if (line.startsWith(QLatin1String("@@"))) {
+                inHunks = true;
+            } else {
+                if (line.startsWith(QLatin1String("diff --")) || line.startsWith(QLatin1String("--- ")) ||
+                    line.startsWith(QLatin1String("+++ ")))
+                    continue;
+                addBodyLine(line, MetaStyle, fileMeta);
+                continue;
+            }
+        }
+        if (line.startsWith(QLatin1String("@@"))) {
+            flushLines();
+            ++m_curHunk;
+            const auto m = hunkRangeRe().match(line);
+            oldNo = m.captured(1).toInt();
+            newNo = m.captured(3).toInt();
+            addBodyLine(hunkLabel(li, m), HunkStyle, fileMeta);
+            continue;
+        }
+        if (line.startsWith(QLatin1Char('\\'))) {
+            flushLines();
+            addBodyLine(line, MetaStyle, fileMeta);
+            continue;
+        }
+        const QChar kind = line.isEmpty() ? QLatin1Char(' ') : line[0];
+        const bool isDel = kind == QLatin1Char('-'), isAdd = kind == QLatin1Char('+');
+        DiffLineInfo meta;
+        meta.path = path;
+        meta.kind = isDel ? QLatin1Char('-') : isAdd ? QLatin1Char('+') : QLatin1Char(' ');
+        if (!isAdd) meta.oldLine = oldNo++;
+        if (!isDel) meta.newLine = newNo++;
+        if (m_mode == ShowOld && isAdd) continue;
+        if (m_mode == ShowNew && isDel) continue;
+        const bool old = isDel || (!isAdd && m_mode == ShowOld);
+        const Markdown::Line &l = old ? oldR[meta.oldLine - 1] : newR[meta.newLine - 1];
+        if (diff && (isDel || isAdd)) {
+            if (isDel && !adds.isEmpty()) flushLines();
+            (isDel ? dels : adds).append({&l, meta, li});
+            continue;
+        }
+        flushLines();
+        row(l, old, isDel ? OldStyle : isAdd ? NewStyle : PlainStyle, meta, {});
+    }
+    flushLines();
+    return true;
+}
+
+int DiffView::addPicture(const QString &mdPath, const Markdown::Span &span, const QHash<QString, QByteArray> &pictures) {
+    Picture pic;
+    pic.source = span.target;
+    pic.alt = span.alt;
+    pic.path = DiffEngine::resolveMarkdownLink(mdPath, span.target);
+    pic.data = pictures.value(pic.path);
+    // Only the size for now: the picture is decoded when first painted.
+    QBuffer buf;
+    buf.setData(pic.data);
+    buf.open(QIODevice::ReadOnly);
+    QImageReader reader(&buf);
+    reader.setAutoTransform(true);
+    if (reader.canRead()) {
+        pic.natural = reader.size();
+        if (pic.natural.isValid() && reader.transformation().testFlag(QImageIOHandler::TransformationRotate90))
+            pic.natural.transpose();
+        if (!pic.natural.isValid()) {   // a format that only tells its size once read
+            pic.image = reader.read();
+            pic.natural = pic.image.size();
+            pic.decoded = true;
+            if (pic.image.isNull()) pic.error = reader.errorString();
+        }
+    } else {
+        pic.error = tr("not an image gitq can read");
+    }
+    // As big as it is, or as the width / height asked for, within kMaxPicture and the view.
+    QSizeF size = pic.natural.isValid() ? QSizeF(pic.natural) : QSizeF(24, 24);
+    const QSize asked = span.size;
+    if (asked.width() > 0 && asked.height() > 0) size = asked;
+    else if (asked.width() > 0) size = QSizeF(asked.width(), size.height() * asked.width() / qMax(1.0, size.width()));
+    else if (asked.height() > 0) size = QSizeF(size.width() * asked.height() / qMax(1.0, size.height()), asked.height());
+    if (!pic.error.isEmpty()) size = QSizeF(24, 24);
+    const QSizeF limit(qMin(kMaxPicture.width(), qMax(120, viewport()->width() - 120)), kMaxPicture.height());
+    if (size.width() > limit.width() || size.height() > limit.height()) size = size.scaled(limit, Qt::KeepAspectRatio);
+    pic.size = QSize(qMax(1, qRound(size.width())), qMax(1, qRound(size.height())));
+    m_pictures.append(pic);
+    return int(m_pictures.size()) - 1;
+}
+
+void DiffView::decodePicture(Picture &pic) const {
+    if (pic.decoded) {
+        if (!pic.image.isNull() && pic.image.deviceIndependentSize().toSize() != pic.size) {
+            // Read in addPicture() to learn its size: scaled to what is shown now.
+            const double dpr = viewport()->devicePixelRatioF();
+            pic.image = pic.image.scaled((QSizeF(pic.size) * dpr).toSize(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            pic.image.setDevicePixelRatio(dpr);
+        }
+        return;
+    }
+    pic.decoded = true;
+    if (pic.data.isEmpty() || !pic.error.isEmpty()) return;
+    QBuffer buf(&pic.data);
+    buf.open(QIODevice::ReadOnly);
+    QImageReader reader(&buf);
+    reader.setAutoTransform(true);
+    const double dpr = viewport()->devicePixelRatioF();
+    const QSize want = (QSizeF(pic.size) * dpr).toSize();
+    const bool rotated = reader.transformation().testFlag(QImageIOHandler::TransformationRotate90);
+    const QSize natural = reader.size();
+    // Decoded at the size shown (drawings drawn sharp), unless turned on its side.
+    if (!rotated && natural.isValid() && natural != want) reader.setScaledSize(want);
+    pic.image = reader.read();
+    buf.close();
+    pic.data.clear();
+    if (pic.image.isNull()) {
+        pic.error = reader.errorString();
+        return;
+    }
+    if (pic.image.size() != want) pic.image = pic.image.scaled(want, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    pic.image.setDevicePixelRatio(dpr);
+}
+
+void DiffView::addMarkdownRow(const QString &prefix, const Markdown::Line &line, bool old, const QString &mdPath,
+                              quint8 style, const DiffLineInfo &meta, const QList<WordRange> &words,
+                              const QHash<QString, QByteArray> &pictures) {
+    const int block = int(m_meta.size());
+    m_mdRows.insert(block, int(m_mdRowInfo.size()));
+    m_mdRowInfo.append({line, int(prefix.size()), old, mdPath});
+    const int markLen = prefix.isEmpty() ? 0 : 1;
+    const QString text = prefix + line.text;
+    QList<QPair<int, int>> objects;   // position in the row, picture
+    for (const Markdown::Span &s : line.spans)
+        if (s.kind == Markdown::Picture && !s.missing && s.len == 1 && s.start >= 0 && prefix.size() + s.start < text.size() &&
+            text.at(prefix.size() + s.start) == QChar::ObjectReplacementCharacter)
+            objects.append({int(prefix.size()) + s.start, addPicture(mdPath, s, pictures)});
+    if (objects.isEmpty()) {
+        addBodyLine(text, style, meta, words, markLen);
+        return;
+    }
+    // Pictures: inserted with their object formats, like addImageBlock() does.
+    flushBody();
+    QTextCursor cur(document());
+    cur.movePosition(QTextCursor::End);
+    if (!m_meta.isEmpty()) cur.insertBlock();
+    const QTextCharFormat plain = plainFormat();
+    int at = 0;
+    for (const auto &[pos, index] : std::as_const(objects)) {
+        if (pos > at) cur.insertText(text.mid(at, pos - at), plain);
+        QTextCharFormat fmt = plain;
+        fmt.setObjectType(kObjectType);
+        fmt.setProperty(kKindProp, int(PictureObject));
+        fmt.setProperty(kIndexProp, index);
+        cur.insertText(QString(QChar::ObjectReplacementCharacter), fmt);
+        at = pos + 1;
+    }
+    if (at < text.size()) cur.insertText(text.mid(at), plain);
+    if (!words.isEmpty()) m_wordRanges.insert(block, words);
+    m_meta.append(meta);
+    if (m_curHunk >= 0 && m_meta.last().hunk < 0) m_meta.last().hunk = m_curHunk;
+    m_style.append(style);
+    m_markLen.append(quint8(markLen));
+}
+
+void DiffView::paintMarkdownRow(QPainter *p, const QRectF &r, const MdRow &row) const {
+    using Markdown::Block;
+    const Settings &st = Settings::instance();
+    const Markdown::Line &l = row.line;
+    const double cw = charWidth();
+    const double x0 = r.left() + document()->documentMargin();
+    const double content = x0 + (row.offset + l.prefix) * cw;
+    const double right = viewport()->width() - 10;
+    QColor tint = st.fgColor;
+    tint.setAlphaF(Settings::darkTheme() ? 0.07 : 0.045);
+    if (l.block == Block::Code || l.block == Block::Fence || l.block == Block::FrontMatter)
+        p->fillRect(QRectF(content - cw / 2, r.top(), qMax(0.0, right - content + cw / 2), r.height()), tint);
+    for (int col : l.quoteBars)
+        p->fillRect(QRectF(x0 + (row.offset + col) * cw + cw * 0.25, r.top(), qMax(2.0, cw * 0.3), r.height()),
+                    Settings::mix(st.bgColor, st.fgColor, 0.28));
+    if (l.block == Block::Rule) {
+        p->fillRect(QRectF(content, r.center().y() - 1, qMax(0.0, right - content), 2), Settings::mix(st.bgColor, st.fgColor, 0.25));
+    }
+    if (l.underline) {
+        p->fillRect(QRectF(content, r.bottom() - 2, qMax(0.0, right - content), 1), Settings::mix(st.bgColor, st.fgColor, 0.18));
+    }
+}
+
+const DiffView::MdRow *DiffView::markdownRowAt(const QPoint &pos, const Markdown::Span **span) const {
+    if (span) *span = nullptr;
+    if (m_mdRows.isEmpty()) return nullptr;
+    const QTextBlock b = cursorForPosition(pos).block();
+    const auto it = m_mdRows.constFind(b.blockNumber());
+    if (!b.isValid() || it == m_mdRows.cend() || !b.layout()) return nullptr;
+    const MdRow &row = m_mdRowInfo[*it];
+    if (!span) return &row;
+    // The character under the position, if any.
+    const QPointF at = QPointF(pos) - blockBoundingGeometry(b).translated(contentOffset()).topLeft();
+    const QTextLayout *layout = b.layout();
+    for (int i = 0; i < layout->lineCount(); ++i) {
+        const QTextLine line = layout->lineAt(i);
+        if (at.y() < line.y() || at.y() >= line.y() + line.height()) continue;
+        if (at.x() < line.x() || at.x() >= line.x() + line.naturalTextWidth()) break;
+        const int c = line.xToCursor(at.x(), QTextLine::CursorOnCharacter) - row.offset;
+        for (const Markdown::Span &s : row.line.spans)
+            if ((s.kind == Markdown::Link || s.kind == Markdown::Picture) && c >= s.start && c < s.start + s.len) *span = &s;
+        break;
+    }
+    return &row;
+}
+
+QString DiffView::markdownTip(const QPoint &pos) const {
+    const Markdown::Span *s = nullptr;
+    const MdRow *row = markdownRowAt(pos, &s);
+    if (!row || !s) return {};
+    if (s->kind == Markdown::Link) return s->target;
+    const QString path = DiffEngine::resolveMarkdownLink(row->mdPath, s->target);
+    QString tip = s->alt.isEmpty() ? s->target : QStringLiteral("%1\n%2").arg(s->alt, s->target);
+    if (path.isEmpty()) return tip + QLatin1Char('\n') + tr("Pictures from the web are not loaded");
+    if (s->missing)
+        return tip + QLatin1Char('\n') + (row->old ? tr("Not found in the old version, or too big") : tr("Not found in this version, or too big"));
+    for (const Picture &p : m_pictures) {
+        if (p.path != path || p.source != s->target) continue;
+        if (!p.error.isEmpty()) return tip + QLatin1Char('\n') + p.error;
+        if (p.natural.isValid()) return tip + QStringLiteral("\n%1 × %2").arg(p.natural.width()).arg(p.natural.height());
+        break;
+    }
+    return tip;
 }
 
 void DiffView::scrollToTop() {
@@ -2228,13 +2870,13 @@ void DiffView::addImageBlock(const FileDiff &f, const DiffLineInfo &meta) {
     };
     bool unsized = false;
     if (img.showOld) {
-        img.oldBytes = f.oldImage.size();
-        if (probe(f.oldImage, &img.oldSize, &img.oldError)) img.oldData = f.oldImage;
+        img.oldBytes = f.oldContents.size();
+        if (probe(f.oldContents, &img.oldSize, &img.oldError)) img.oldData = f.oldContents;
         unsized |= img.oldError.isEmpty() && !img.oldSize.isValid();
     }
     if (img.showNew) {
-        img.newBytes = f.newImage.size();
-        if (probe(f.newImage, &img.newSize, &img.newError)) img.newData = f.newImage;
+        img.newBytes = f.newContents.size();
+        if (probe(f.newContents, &img.newSize, &img.newError)) img.newData = f.newContents;
         unsized |= img.newError.isEmpty() && !img.newSize.isValid();
     }
     if (unsized) decodeImages(img);   // a format that only tells its size once read
@@ -2529,6 +3171,10 @@ QRectF DiffView::imageSlider(int image) const {
     return r.isNull() ? QRectF() : imageLayout(r, m_images[image]).slider;
 }
 
+namespace {
+QString markdownModeLabel(int mode) { return mode ? DiffView::tr("Rendered") : DiffView::tr("Source"); }
+} // namespace
+
 QList<DiffView::Button> DiffView::headerButtons(const QRectF &r, const FileHeader &h) const {
     QList<Button> out;
     double right = r.right() - 10;
@@ -2540,9 +3186,22 @@ QList<DiffView::Button> DiffView::headerButtons(const QRectF &r, const FileHeade
         out.append({QRectF(right - w, r.center().y() - height / 2, w, height), h.path, -1, ViewedButton});
         right -= w + 10;
     }
-    if (!h.actions) return out;
-    for (const auto &[a, rect] : layoutButtons(viewport(), h.actions, false, right, r.center().y(), r.height() - 8))
-        out.append({rect, h.path, -1, a});
+    if (h.actions) {
+        for (const auto &[a, rect] : layoutButtons(viewport(), h.actions, false, right, r.center().y(), r.height() - 8)) {
+            out.append({rect, h.path, -1, a});
+            right = qMin(right, rect.left() - 12);
+        }
+    }
+    if (h.markdown && !h.path.isEmpty()) {
+        // The Source | Rendered switch: two segments, Rendered on the right.
+        const QFontMetricsF fm(buttonFont(), viewport());
+        const double height = qMin(r.height() - 8, fm.height() + 6);
+        for (int mode : {1, 0}) {
+            const double w = fm.horizontalAdvance(markdownModeLabel(mode)) + 18;
+            out.append({QRectF(right - w, r.center().y() - height / 2, w, height), h.path, mode, MarkdownModeButton});
+            right -= w + 2;
+        }
+    }
     return out;
 }
 
@@ -2617,6 +3276,16 @@ QRectF DiffView::copyPathButton(const QString &path) const {
     return {};
 }
 
+QRectF DiffView::hunkButton(const QString &path, int hunk, int action) const {
+    const int n = hunkBlock(path, hunk);
+    const auto it = m_hunkActions.constFind(n);
+    if (n < 0 || it == m_hunkActions.cend()) return {};
+    const QRectF r = blockBoundingGeometry(document()->findBlockByNumber(n)).translated(contentOffset());
+    for (const Button &b : hunkButtons(r, path, hunk, it.value()))
+        if (b.action == action) return b.rect;
+    return {};
+}
+
 std::optional<DiffView::Button> DiffView::buttonAt(const QPointF &pos) const {
     // While a staging operation runs only the copy buttons act.
     auto active = [this](const Button &b) -> std::optional<Button> {
@@ -2664,9 +3333,9 @@ bool DiffView::hiddenWhileBusy(const Button &b) const {
 void DiffView::paintButton(QPainter *p, const Button &b, const QColor &base) const {
     const Settings &st = Settings::instance();
     const bool hover = b.rect == m_hoverButton;
-    if (b.action == ImageModeButton) {
-        // A segment of the image modes' switch: the current mode filled.
-        const bool current = b.hunk == m_imageMode;
+    if (b.action == ImageModeButton || b.action == MarkdownModeButton) {
+        // A segment of the image modes' / Markdown's switch: the current mode filled.
+        const bool current = b.action == ImageModeButton ? b.hunk == m_imageMode : (b.hunk == 1) == markdownRendered();
         p->save();
         p->setRenderHint(QPainter::Antialiasing, true);
         p->setPen(Settings::mix(base, st.fgColor, 0.25));
@@ -2675,7 +3344,8 @@ void DiffView::paintButton(QPainter *p, const Button &b, const QColor &base) con
         p->drawRoundedRect(r, 4, 4);
         p->setFont(buttonFont());
         p->setPen(st.fgColor);
-        p->drawText(b.rect, Qt::AlignCenter, tr(kImageModeLabels[qBound(0, b.hunk, 2)]));
+        p->drawText(b.rect, Qt::AlignCenter,
+                    b.action == ImageModeButton ? tr(kImageModeLabels[qBound(0, b.hunk, 2)]) : markdownModeLabel(b.hunk));
         p->restore();
         return;
     }
@@ -2800,6 +3470,8 @@ void DiffView::mouseReleaseEvent(QMouseEvent *e) {
                 goToMoveEnd(b->hunk, b->action == MoveToLink);
             } else if (b->action == ImageModeButton) {
                 setImageMode(b->hunk);
+            } else if (b->action == MarkdownModeButton) {
+                setMarkdownRendered(b->hunk == 1);
             } else if (b->action == ViewedButton) {
                 emit viewedToggled(b->path, m_viewed.value(b->path) != Viewed);
             } else if (b->hunk >= 0) {

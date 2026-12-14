@@ -5,7 +5,10 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QRegularExpression>
 #include <QSet>
+#include <QUrl>
 #include <algorithm>
 #include <vector>
 
@@ -92,6 +95,7 @@ constexpr int kMaxSubmoduleCount = 100000;   // commits counted beyond the list
 struct Sides {
     bool oldWorkdir = false;   // the old / new side of the diff is the work tree
     bool newWorkdir = false;
+    Oid oldId, newId;          // what each side is: a commit, the index or the work tree (pseudo ids)
 };
 
 DiffResult diffBetweenImpl(const Repository &repo, const Oid &from, const Oid &to, const DiffOptions &o, int depth);
@@ -348,10 +352,29 @@ DiffResult fromGitDiff(const Repository &repo, git_diff *diff, const DiffOptions
         }
         if (o.images && DiffEngine::isImagePath(f.path())) {
             f.image = true;
-            f.oldImage = sideContents(repo, d->old_file, sides.oldWorkdir, qMin(imageBudget, DiffEngine::kMaxImageBytes));
-            imageBudget -= f.oldImage.size();
-            f.newImage = sideContents(repo, d->new_file, sides.newWorkdir, qMin(imageBudget, DiffEngine::kMaxImageBytes));
-            imageBudget -= f.newImage.size();
+            f.oldContents = sideContents(repo, d->old_file, sides.oldWorkdir, qMin(imageBudget, DiffEngine::kMaxImageBytes));
+            imageBudget -= f.oldContents.size();
+            f.newContents = sideContents(repo, d->new_file, sides.newWorkdir, qMin(imageBudget, DiffEngine::kMaxImageBytes));
+            imageBudget -= f.newContents.size();
+        } else if (o.markdown && !f.binary && DiffEngine::isMarkdownPath(f.path())) {
+            // Both texts, for rendering, and the pictures the lines of the hunks show.
+            f.markdown = true;
+            f.oldContents = sideContents(repo, d->old_file, sides.oldWorkdir, DiffEngine::kMaxMarkdownBytes);
+            f.newContents = sideContents(repo, d->new_file, sides.newWorkdir, DiffEngine::kMaxMarkdownBytes);
+            QStringList oldShown, newShown;
+            bool hunks = false;
+            for (const QString &line : std::as_const(f.lines)) {
+                if (line.startsWith(QLatin1String("@@"))) hunks = true;
+                if (!hunks || line.isEmpty()) continue;
+                if (line[0] != QLatin1Char('+')) oldShown << line.mid(1);
+                if (line[0] != QLatin1Char('-')) newShown << line.mid(1);
+            }
+            if (!f.oldPath.isEmpty())
+                f.oldPictures = DiffEngine::markdownPictures(repo, sides.oldId, f.oldPath, oldShown,
+                                                             splitText(f.oldContents), &imageBudget);
+            if (!f.newPath.isEmpty())
+                f.newPictures = DiffEngine::markdownPictures(repo, sides.newId, f.newPath, newShown,
+                                                             splitText(f.newContents), &imageBudget);
         }
         r.files.append(std::move(f));
     }
@@ -658,7 +681,10 @@ DiffResult DiffEngine::diffCommit(const Repository &repo, const Oid &id, const D
             git_diff *d = nullptr;
             if (git_diff_tree_to_tree(&d, repo.raw(), nullptr, t.get(), &opts) < 0) return {{}, {}, lastGitError()};
             DiffPtr guard(d);
-            return fromGitDiff(repo, d, o, {}, 0);
+            Sides sides;
+            sides.oldId = Oid::emptyTreeId();
+            sides.newId = id;
+            return fromGitDiff(repo, d, o, sides, 0);
         }
         return diffBetween(repo, parent, id, o);
     }
@@ -755,6 +781,8 @@ DiffResult diffBetweenImpl(const Repository &repo, const Oid &from, const Oid &t
     }
     Sides sides;
     (reverse ? sides.oldWorkdir : sides.newWorkdir) = b.isWorkdir();
+    sides.oldId = from;   // the null id is the work tree's
+    sides.newId = to;
     git_diff *d = nullptr;
     int rc;
     if (b.isWorkdir()) {
@@ -915,6 +943,81 @@ QByteArray DiffEngine::fileContents(const Repository &repo, const Oid &id, const
     if (found) *found = here;
     if (here || !gitlinkIn(t.get(), path, &prefix, &commit)) return data;
     return inSubmodule(prefix, commit);
+}
+
+bool DiffEngine::isMarkdownPath(const QString &path) {
+    static const QStringList kExtensions = {"md", "markdown", "mdown", "mkd", "mkdn", "mdwn"};
+    const int dot = int(path.lastIndexOf(QLatin1Char('.')));
+    if (dot < 0 || dot < path.lastIndexOf(QLatin1Char('/'))) return false;
+    return kExtensions.contains(path.mid(dot + 1).toLower());
+}
+
+QString DiffEngine::resolveMarkdownLink(const QString &mdPath, const QString &ref) {
+    QString r = ref.trimmed();
+    if (r.startsWith(QLatin1Char('<')) && r.endsWith(QLatin1Char('>'))) r = r.mid(1, r.size() - 2).trimmed();
+    const int cut = int(r.indexOf(QRegularExpression(QStringLiteral("[#?]"))));
+    if (cut >= 0) r.truncate(cut);
+    static const QRegularExpression scheme(QStringLiteral("^[A-Za-z][A-Za-z0-9+.-]*:"));
+    if (r.isEmpty() || r.startsWith(QLatin1String("//")) || scheme.match(r).hasMatch()) return {};
+    r = QUrl::fromPercentEncoding(r.toUtf8());
+    const int slash = int(mdPath.lastIndexOf(QLatin1Char('/')));
+    const QString base = r.startsWith(QLatin1Char('/')) || slash < 0 ? QString() : mdPath.left(slash);
+    QStringList out;
+    for (const QString &part : (base + QLatin1Char('/') + r).split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+        if (part == QLatin1String(".")) continue;
+        if (part == QLatin1String("..")) {
+            if (out.isEmpty()) return {};   // out of the repository
+            out.removeLast();
+            continue;
+        }
+        out << part;
+    }
+    return out.join(QLatin1Char('/'));
+}
+
+QHash<QString, QByteArray> DiffEngine::markdownPictures(const Repository &repo, const Oid &at, const QString &mdPath,
+                                                        const QStringList &shownLines, const QStringList &allLines,
+                                                        qint64 *budget) {
+    // Loose patterns: a target too many is only looked up for nothing.
+    static const QRegularExpression inlinePic(QStringLiteral(R"(!\[(?:[^\]\\]|\\.)*\]\(\s*(<[^>\n]*>|[^\s)]+))"));
+    static const QRegularExpression htmlPic(QStringLiteral(R"re(<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))re"),
+                                            QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression refPic(QStringLiteral(R"(!\[([^\]]*)\](?!\()(?:\[([^\]]*)\])?)"));
+    static const QRegularExpression definition(QStringLiteral(R"(^ {0,3}\[([^\]]+)\]:\s*(<[^>]*>|\S+))"));
+    auto label = [](const QString &l) { return l.simplified().toLower(); };
+    QStringList targets;
+    QSet<QString> labels;
+    for (const QString &line : shownLines) {
+        for (auto it = inlinePic.globalMatch(line); it.hasNext();) targets << it.next().captured(1);
+        for (auto it = htmlPic.globalMatch(line); it.hasNext();) {
+            const auto m = it.next();
+            targets << (m.capturedLength(1) ? m.captured(1) : m.capturedLength(2) ? m.captured(2) : m.captured(3));
+        }
+        for (auto it = refPic.globalMatch(line); it.hasNext();) {
+            const auto m = it.next();
+            labels << label(m.capturedLength(2) ? m.captured(2) : m.captured(1));
+        }
+    }
+    if (!labels.isEmpty()) {
+        for (const QString &line : allLines) {
+            const auto m = definition.match(line);
+            if (m.hasMatch() && labels.contains(label(m.captured(1)))) targets << m.captured(2);
+        }
+    }
+    QHash<QString, QByteArray> out;
+    QSet<QString> tried;
+    for (const QString &t : std::as_const(targets)) {
+        const QString path = resolveMarkdownLink(mdPath, t);
+        if (path.isEmpty() || !isImagePath(path) || tried.contains(path)) continue;
+        tried.insert(path);
+        if (at.isWorkdir() && QFileInfo(QDir(repo.workdir()).filePath(path)).size() > kMaxImageBytes) continue;
+        bool found = false;
+        const QByteArray data = fileContents(repo, at, path, &found);
+        if (!found || data.size() > kMaxImageBytes || data.size() > *budget) continue;
+        *budget -= data.size();
+        out.insert(path, data);
+    }
+    return out;
 }
 
 bool DiffEngine::isImagePath(const QString &path) {

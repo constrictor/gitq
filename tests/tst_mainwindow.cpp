@@ -32,6 +32,7 @@
 #include <QComboBox>
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QHelpEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -41,6 +42,7 @@
 #include <QTabBar>
 #include <QTimer>
 #include <QToolButton>
+#include <QToolTip>
 #include <QRadioButton>
 #include <QScopeGuard>
 #include <QSettings>
@@ -1643,6 +1645,157 @@ private slots:
         child<QToolButton>(&w, "viewSplit")->click();
         QTRY_VERIFY(!view->imageModeButton(0, DiffView::ImageSwipe).isNull());
         child<QToolButton>(&w, "viewUnified")->click();
+        w.close();
+    }
+
+    void markdownDiff() {
+        QImage logo(QSize(80, 40), QImage::Format_ARGB32);
+        logo.fill(QColor(0x2a, 0x6f, 0xdb));
+        QByteArray logoPng;
+        {
+            QBuffer buf(&logoPng);
+            buf.open(QIODevice::WriteOnly);
+            logo.save(&buf, "PNG");
+        }
+        const QByteArray base = "# Guide\n\nIntro with **bold** text.\n\n## Install\n\n- one\n- two\n\n```sh\nmake\n```\n\n"
+                                "| a | b |\n|---|--:|\n| 1 | 2 |\n\n" + textLines("Filler", 12) +
+                                "\n## Usage\n\nRun it.\nSee [the docs](docs/x.md).\n\n![logo](img/logo.png)\n";
+        test::TestRepo r;
+        r.commit("Base", {{"docs/README.md", base}, {"docs/img/logo.png", logoPng}});
+        QByteArray edited = base;
+        edited.replace("Intro with **bold** text.", "Intro with **strong** text.").replace("Run it.", "Run it twice.");
+        const QString id = r.commit("Edit README", {{"docs/README.md", edited}});
+        // Local changes: one in each section.
+        QByteArray local = edited;
+        local.replace("Intro with **strong** text.", "Intro, *emphasised*.").replace("Run it twice.", "Run it thrice.");
+        r.write("docs/README.md", local);
+        const QString md = QStringLiteral("docs/README.md");
+        Settings::instance().renderMarkdown = true;
+        auto restore = qScopeGuard([] { Settings::instance().renderMarkdown = true; });
+
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        selectId(&w, id);
+        auto *view = child<DiffView>(&w, "diffView");
+        QTRY_VERIFY(view->isRendered(md));
+        QString text = diffText(&w);
+        QVERIFY(!text.contains(QStringLiteral("**")));
+        QVERIFY(!text.contains(QStringLiteral("## ")));
+        QVERIFY(text.contains(QStringLiteral("- Intro with bold text.")));
+        QVERIFY(text.contains(QStringLiteral("+ Intro with strong text.")));
+        QVERIFY(text.contains(QStringLiteral("@@ Guide  ·  lines 1–6")));
+        QVERIFY(text.contains(QStringLiteral("@@ Usage  ·  lines")));
+        QVERIFY(text.contains(QStringLiteral("  See the docs.")));
+        QCOMPARE(view->pictures(), QStringList{QStringLiteral("docs/img/logo.png")});
+        shot(&w, QStringLiteral("markdown-diff"));
+        // Tooltips: a link's target; a picture's alt text, source and size.
+        auto tipAt = [&](const QString &row, int column, const QPoint &shift) {
+            QTextBlock block;
+            for (QTextBlock b = view->document()->begin(); b.isValid(); b = b.next())
+                if (b.text() == row) block = b;
+            if (!block.isValid()) return QStringLiteral("no row");
+            QTextCursor c(block);
+            c.setPosition(block.position() + column);
+            const QPoint at = view->cursorRect(c).topLeft() + shift;
+            QHelpEvent help(QEvent::ToolTip, at, view->viewport()->mapToGlobal(at));
+            QApplication::sendEvent(view->viewport(), &help);
+            return QToolTip::text();
+        };
+        view->scrollToLine(md, 34, true);
+        QCOMPARE(tipAt(QStringLiteral("  See the docs."), 8, QPoint(2, 4)), QStringLiteral("docs/x.md"));
+        QCOMPARE(tipAt(QStringLiteral("  ") + QChar(QChar::ObjectReplacementCharacter), 2, QPoint(20, 10)),
+                 QStringLiteral("logo\nimg/logo.png\n80 × 40"));
+        QToolTip::hideText();
+
+        // The switch shows the source, and is remembered; then the rendering again.
+        QTRY_VERIFY(!view->markdownModeButton(md, false).isNull());
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->markdownModeButton(md, false).center().toPoint());
+        QVERIFY(!Settings::instance().renderMarkdown);
+        QVERIFY(!view->isRendered(md));
+        QVERIFY(diffText(&w).contains(QStringLiteral("-Intro with **bold** text.")));
+        QVERIFY(diffText(&w).contains(QStringLiteral("@@ -1,6 +1,6 @@")));
+        QVERIFY(view->pictures().isEmpty());
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->markdownModeButton(md, true).center().toPoint());
+        QVERIFY(Settings::instance().renderMarkdown);
+        QTRY_VERIFY(view->isRendered(md));
+        // Rendered unified among side-by-side files.
+        child<QToolButton>(&w, "viewSplit")->click();
+        QTRY_VERIFY(view->isRendered(md) && view->sideBySide());
+        QVERIFY(diffText(&w).contains(QStringLiteral("+ Intro with strong text.")));
+        shot(&w, QStringLiteral("markdown-diff-split"));
+        child<QToolButton>(&w, "viewUnified")->click();
+
+        // Local changes: the rendered hunk bars stage, unstage and discard their hunks.
+        auto *list = child<QTreeView>(&w, "commitList");
+        list->setCurrentIndex(model(&w)->index(0, 0));
+        QTRY_VERIFY(m_selectedIsWorkdir(&w) && view->isRendered(md) && view->hunkCount(md) == 2);
+        QVERIFY(diffText(&w).contains(QStringLiteral("+ Intro, emphasised.")));
+        QTRY_VERIFY(!view->hunkButton(md, 0, DiffView::StageAction).isNull());
+        shot(&w, QStringLiteral("markdown-local"));
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->hunkButton(md, 0, DiffView::StageAction).center().toPoint());
+        QTRY_VERIFY(r.git({"show", ":docs/README.md"}).contains(QStringLiteral("Intro, *emphasised*.")));
+        QVERIFY(r.git({"show", ":docs/README.md"}).contains(QStringLiteral("Run it twice.")));
+        QTRY_VERIFY(!view->actionsBusy() && view->hunkCount(md) == 1);
+        QVERIFY(diffText(&w).contains(QStringLiteral("+ Run it thrice.")));
+
+        list->setCurrentIndex(model(&w)->index(model(&w)->rowOf(Oid::indexId()), 0));
+        QTRY_COMPARE(view->actionSet(), DiffView::IndexActions);
+        QTRY_VERIFY(view->isRendered(md) && !view->hunkButton(md, 0, DiffView::UnstageAction).isNull());
+        QVERIFY(diffText(&w).contains(QStringLiteral("+ Intro, emphasised.")));
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->hunkButton(md, 0, DiffView::UnstageAction).center().toPoint());
+        QTRY_VERIFY(!r.git({"show", ":docs/README.md"}).contains(QStringLiteral("emphasised")));
+        QTRY_VERIFY(!view->actionsBusy());
+
+        list->setCurrentIndex(model(&w)->index(0, 0));
+        QTRY_VERIFY(m_selectedIsWorkdir(&w) && view->isRendered(md) && view->hunkCount(md) == 2);
+        QTRY_VERIFY(!view->hunkButton(md, 1, DiffView::DiscardAction).isNull());
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->hunkButton(md, 1, DiffView::DiscardAction).center().toPoint());
+        auto workTree = [&] {
+            QFile f(QDir(r.path()).filePath(md));
+            return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+        };
+        QTRY_VERIFY(!workTree().contains(QStringLiteral("thrice")));
+        QVERIFY(workTree().contains(QStringLiteral("Intro, *emphasised*.")));
+        QTRY_VERIFY(!view->actionsBusy() && view->hunkCount(md) == 1);
+
+        // Full tree: the file's contents, rendered, with its picture.
+        selectId(&w, id);
+        child<QToolButton>(&w, "fullTreeMode")->setChecked(true);
+        auto *files = child<QTreeView>(&w, "fileList");
+        auto *fm = files->model();
+        QTRY_COMPARE(fm->index(0, 0).data(FileListModel::FolderPathRole).toString(), QStringLiteral("docs"));
+        const QModelIndex docs = fm->index(0, 0);
+        files->expand(docs);
+        QModelIndex readme;
+        for (int i = 0; i < fm->rowCount(docs); ++i)
+            if (fm->index(i, 0, docs).data(FileListModel::PathRole).toString() == md) readme = fm->index(i, 0, docs);
+        QVERIFY(readme.isValid());
+        emit files->clicked(readme);
+        QTRY_VERIFY(view->isRendered(md));
+        QVERIFY(diffText(&w).contains(QStringLiteral("Intro with strong text.")));
+        QCOMPARE(view->pictures(), QStringList{QStringLiteral("docs/img/logo.png")});
+        shot(&w, QStringLiteral("markdown-tree"));
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->markdownModeButton(md, false).center().toPoint());
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("Intro with **strong** text.")));
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->markdownModeButton(md, true).center().toPoint());
+        QTRY_VERIFY(view->isRendered(md));
+        child<QToolButton>(&w, "fullTreeMode")->setChecked(false);
+
+        // The review window renders Markdown too.
+        r.git({"checkout", "-q", "-b", "topic"});
+        r.commit("Notes", {{"docs/NOTES.md", "# Notes\n\n- *first* note\n"}});
+        w.currentTab()->startLoad(true);
+        QTRY_VERIFY(model(&w)->rowOf(Oid::fromHex(r.rev("HEAD"))) >= 0);
+        w.currentTab()->reviewBranch();
+        auto *win = w.currentTab()->reviewWindow();
+        QVERIFY(win);
+        QTRY_VERIFY(!win->isComputing() && win->files().contains(QStringLiteral("docs/NOTES.md")));
+        auto *review = child<DiffView>(win, "reviewDiff");
+        QTRY_VERIFY(review->isRendered(QStringLiteral("docs/NOTES.md")));
+        QVERIFY(review->toPlainText().contains(QStringLiteral("+ •  first note")));
+        win->close();
         w.close();
     }
 

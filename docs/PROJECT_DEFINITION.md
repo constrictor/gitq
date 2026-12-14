@@ -102,6 +102,11 @@ gitq fills the gap with a fast, focused history browser that:
   "Binary files differ": both versions side by side at the same scale, as an onion skin (the new
   version over the old one, its opacity on a slider) or with a swipe divider dragged across them.
   Small images are enlarged with square pixels; SVG keeps its text diff below the pictures.
+- Markdown files are shown rendered, one row per line of the file, so that line numbers, hunks
+  (and their staging buttons), changed words and moved code work as for source: headings, emphasis,
+  code, links, lists, quotes and GitHub alerts, tables, highlighted code blocks, and pictures read
+  from the repository at each side's version. A Source | Rendered switch on the header bar applies
+  to all Markdown files and is remembered. Also in Full tree mode and the review window.
 - Each file's diff starts with a header bar (status, path, line counts); the bar of the file being
   read sticks to the top, and a button after the path copies it to the clipboard.
 - Search within the diff.

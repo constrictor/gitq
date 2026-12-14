@@ -1106,6 +1106,7 @@ DiffOptions RepoTab::diffOptions() const {
     o.expandSubmodules.sort();
     o.includeUntracked = Settings::instance().showUntracked;
     o.images = true;
+    o.markdown = true;
     return o;
 }
 
@@ -1610,7 +1611,15 @@ void RepoTab::onFileClicked(const QModelIndex &idx) {
     if (m_fullTreeMode->isChecked()) {
         if (path.isEmpty()) return;
         QByteArray data = DiffEngine::fileContents(m_repo, m_selected, path);
-        m_diff->showFileContents(path, QString::fromUtf8(data));
+        QHash<QString, QByteArray> pictures;
+        if (DiffEngine::isMarkdownPath(path) && data.size() <= DiffEngine::kMaxMarkdownBytes) {
+            // The pictures it shows, read from the same version.
+            QStringList lines = QString::fromUtf8(data).split(QLatin1Char('\n'));
+            if (!lines.isEmpty() && lines.last().isEmpty()) lines.removeLast();
+            qint64 budget = DiffEngine::kMaxImageTotal;
+            pictures = DiffEngine::markdownPictures(m_repo, m_selected, path, lines, lines, &budget);
+        }
+        m_diff->showFileContents(path, QString::fromUtf8(data), pictures);
         return;
     }
     QScopedValueRollback scrolling(m_scrollingFromList, true);

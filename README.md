@@ -114,6 +114,14 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   you drag across and the new one right of it. Sizes and formats are in the comparison's tool bar;
   small images are enlarged with square pixels, and an SVG's text diff follows its pictures. The
   mode chosen is remembered.
+  Markdown files (`.md`, `.markdown`...) are shown rendered, still one row per line of the file:
+  headings are large, emphasis, code and links are formatted with their markup hidden, lists get
+  bullets, quotes a bar, tables line up, code blocks are highlighted in their fence's language and
+  pictures (`![alt](path)`, `<img src>`) are read from the repository at the matching version.
+  Removed and added lines keep their tint, changed words and line numbers; each hunk's bar names
+  the section it is in (`@@ Installation · lines 12–15`). A *Source | Rendered* switch on the file's
+  header bar applies to all Markdown files and is remembered. Full tree mode and the review window
+  render them too.
   A strip in the diff's scroll bar marks where the removed, added and moved lines, the files and the
   search hits are.
   A gutter shows old and new line numbers (the result's for merges; one column in Tree mode); clicking
@@ -153,8 +161,9 @@ Beyond gitk, gitq prepares and makes commits (details in [docs/COMMIT_PREPARATIO
 - Stage / discard (delete, for new files) or unstage whole files from buttons on the diff's file
   header bars, the file list (a button on the row under the mouse, multi-selection, Stage all /
   Unstage all, context menu) or the diff's context menu.
-- Stage / discard / unstage single hunks from buttons on each `@@` line. A hunk is looked up again
-  before it is applied, so a file changed in the meantime is never patched wrongly.
+- Stage / discard / unstage single hunks from buttons on each `@@` line, also in rendered Markdown.
+  A hunk is looked up again before it is applied, so a file changed in the meantime is never patched
+  wrongly.
 - git runs in the background. Until the diff shows the outcome, the button clicked disappears, the
   others are disabled (so a double click doesn't act twice), and the Diff and Files panes show a
   spinner.

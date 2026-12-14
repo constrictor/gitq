@@ -76,6 +76,7 @@ add_library(gitq_ui STATIC
   src/ui/BranchPicker.h src/ui/BranchPicker.cpp
   src/ui/RefPills.h src/ui/RefPills.cpp
   src/ui/Syntax.h src/ui/Syntax.cpp
+  src/ui/Markdown.h src/ui/Markdown.cpp
   src/ui/FileListDelegate.h src/ui/FileListDelegate.cpp
   src/ui/DiffView.h src/ui/DiffView.cpp
   src/ui/ViewDialog.h src/ui/ViewDialog.cpp

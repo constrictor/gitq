@@ -31,7 +31,8 @@ turns this off (gitk's behaviour).
 - **File header bars** in the diff have buttons at their right end: **Stage** and **Discard** (or
   **Delete** for an untracked file) in the unstaged row, **Unstage** in the staged row.
 - **Hunks**: each `@@` line has **Stage hunk** and **Discard hunk** (unstaged row) or **Unstage
-  hunk** (staged row).
+  hunk** (staged row). Rendered Markdown keeps its hunks: one row per line of the file, the `@@`
+  bar naming the section (`@@ Installation · lines 12–15`), with the same buttons.
 - The **diff context menu** offers the same for the hunk and the file under the mouse.
 - **Files pane**: the row under the mouse has a **Stage** / **Unstage** button. On a folder row
   (when grouped by folder) it acts on every file in the folder, or on the whole selection if the

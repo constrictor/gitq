@@ -220,6 +220,7 @@ void ReviewWindow::recompute() {
     DiffOptions shown;
     shown.context = Settings::instance().diffContext;
     shown.images = true;
+    shown.markdown = true;
     m_diff->showRangeHeader(tr("Reading the changes of %1...").arg(shortName(topic)));
     m_watcher.setFuture(QtConcurrent::run([=] {
         Job job;
@@ -251,6 +252,7 @@ void ReviewWindow::recompute() {
             // The fingerprints with options of their own, so that they don't depend on how the diff is shown.
             DiffOptions plain = shown;
             plain.images = false;
+            plain.markdown = false;
             const DiffOptions fo = Reviews::fingerprintOptions();
             const DiffResult canon = plain == fo ? job.diff : DiffEngine::diffBetween(repo, job.mergeBase, topicTip, fo);
             for (const FileDiff &f : canon.files) job.fingerprints.insert(f.path(), Reviews::fingerprint(f));

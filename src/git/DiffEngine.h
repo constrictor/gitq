@@ -3,6 +3,7 @@
 
 #include "git/Oid.h"
 
+#include <QHash>
 #include <QList>
 #include <QPair>
 #include <QString>
@@ -27,7 +28,10 @@ struct DiffOptions {
     int submodules = SubmoduleSummary;
     QStringList expandSubmodules;     // SubmoduleLog: submodule paths whose file changes are included
     bool includeUntracked = false;    // index -> work tree: list untracked files (status '?')
-    bool images = false;              // read both versions of image files (FileDiff::oldImage / newImage)
+    bool images = false;              // read both versions of image files (FileDiff::oldContents / newContents)
+    // Read both versions of Markdown files and the pictures their changed parts show
+    // (FileDiff::markdown).
+    bool markdown = false;
     bool operator==(const DiffOptions &) const = default;
 };
 
@@ -70,10 +74,16 @@ struct FileDiff {
     // Shown in the header bar as it is instead of the path (which then only identifies the entry):
     // a section that is not a file, such as a pair of commits compared by a range diff.
     QString title;
-    // An image file (DiffOptions::images, two-way diffs): its old and new contents, empty for a
-    // side it is absent from (added / deleted) or too big to show.
+    // An image file (DiffOptions::images) or a Markdown file (DiffOptions::markdown), in two-way
+    // diffs: its old and new contents, empty for a side it is absent from (added / deleted) or too
+    // big to show.
     bool image = false;
-    QByteArray oldImage, newImage;
+    bool markdown = false;
+    QByteArray oldContents, newContents;
+    // A Markdown file: the pictures its lines in `lines` show, on each side (repository path, as
+    // DiffEngine::resolveMarkdownLink() gives it -> contents). Pictures not found or too big are
+    // left out.
+    QHash<QString, QByteArray> oldPictures, newPictures;
 
     QString path() const { return newPath.isEmpty() ? oldPath : newPath; }
     // Numbers of added and removed lines (for combined diffs: lines added / removed against any parent).
@@ -136,8 +146,27 @@ public:
     static bool isImagePath(const QString &path);
     // Largest image file read for DiffOptions::images.
     static constexpr qint64 kMaxImageBytes = 32 * 1024 * 1024;
-    // Image files a diff loads, in all; the ones past this are left out (shown as too big).
+    // Image files a diff loads, in all (pictures shown by Markdown files included); the ones past
+    // this are left out (shown as too big).
     static constexpr qint64 kMaxImageTotal = 256 * 1024 * 1024;
+
+    // Whether a path names a Markdown file (.md, .markdown, .mdown, .mkd, .mkdn, .mdwn).
+    static bool isMarkdownPath(const QString &path);
+    // Largest Markdown file read for DiffOptions::markdown (bigger ones show their source).
+    static constexpr qint64 kMaxMarkdownBytes = 4 * 1024 * 1024;
+    // The repository path a link or picture reference `ref` in the Markdown file `mdPath` points
+    // to: relative to the file's folder, or to the repository's top with a leading '/'. Empty for
+    // a URL ("https:", "mailto:", "//host", ...), an anchor ("#part") or a path out of the
+    // repository.
+    static QString resolveMarkdownLink(const QString &mdPath, const QString &ref);
+    // The pictures that `shownLines` of the Markdown file `mdPath` show (![alt](src),
+    // <img src="...">, ![alt][id] with its definition anywhere in `allLines`), read at `at` (a
+    // commit, or the index or the work tree): repository path -> contents. Files that are not
+    // images, not found or bigger than kMaxImageBytes are left out, and so are the ones past
+    // `budget` bytes, which is decreased by what is read.
+    static QHash<QString, QByteArray> markdownPictures(const Repository &repo, const Oid &at, const QString &mdPath,
+                                                       const QStringList &shownLines, const QStringList &allLines,
+                                                       qint64 *budget);
 };
 
 } // namespace gitq

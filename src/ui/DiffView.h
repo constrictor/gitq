@@ -6,6 +6,7 @@
 #include "git/MovedLines.h"
 #include "git/NearbyRefs.h"
 #include "git/Search.h"
+#include "ui/Markdown.h"
 #include "ui/RefPills.h"
 
 #include <QHash>
@@ -56,7 +57,9 @@ public:
     void appendDiff(const DiffResult &diff);
     // Replaces the diff shown below the header (nothing if no diff was appended yet).
     void replaceDiff(const DiffResult &diff);
-    void showFileContents(const QString &path, const QString &text);
+    // A file's contents (Tree mode). A Markdown file is rendered like its diffs, showing
+    // `pictures` (repository path -> contents, see DiffEngine::markdownPictures()).
+    void showFileContents(const QString &path, const QString &text, const QHash<QString, QByteArray> &pictures = {});
 
     void setMode(Mode m) { m_mode = m; }
     // Whether the gutter shows line numbers (not for texts whose numbers mean nothing to the reader,
@@ -93,6 +96,20 @@ public:
     QRectF imageModeButton(int image, int mode) const;
     QRectF imageArea(int image) const;
     QRectF imageSlider(int image) const;
+    // Markdown files (FileDiff::markdown, and file contents) are shown rendered: one row per line
+    // of the file as for its source, with the markup taken out and the text formatted (headings,
+    // emphasis, lists, quotes, code, tables, pictures). The header bar of each has a
+    // Source | Rendered switch, which applies to all of them (Settings::renderMarkdown).
+    void setMarkdownRendered(bool on);
+    bool markdownRendered() const;
+    // Whether the file at `path` is shown rendered.
+    bool isRendered(const QString &path) const;
+    // A segment of the Source | Rendered switch on the header bar of `path`, in viewport
+    // coordinates (the sticky header's when it covers the file's own bar); null if not shown.
+    QRectF markdownModeButton(const QString &path, bool rendered) const;
+    // The pictures that rendered Markdown shows (repository paths, in order, each once), and
+    // those of them that could be read as images.
+    QStringList pictures() const;
     // Side by side: old and new versions in two columns (two-way diffs in Diff mode; the line /
     // word diff choice doesn't apply). Takes effect with the next appendDiff().
     void setSideBySide(bool on);
@@ -141,6 +158,9 @@ public:
     // The button after the path in the header bar of the file at `path` that copies the path, in
     // viewport coordinates (the sticky header's when it covers the file's own bar); null if not shown.
     QRectF copyPathButton(const QString &path) const;
+    // The `action` button on the "@@" line of the `hunk`th hunk of `path`, in viewport coordinates;
+    // null if not shown.
+    QRectF hunkButton(const QString &path, int hunk, int action) const;
     // Reviewing: the header bar of each file of `states` (path -> ViewedState) gets a "Viewed"
     // checkbox; clicking it emits viewedToggled().
     enum ViewedState { NotViewed, Viewed, ChangedSinceViewed };
@@ -220,6 +240,7 @@ private:
         int added = 0, removed = 0;
         bool binary = false;
         bool submodule = false;
+        bool markdown = false;   // a Markdown file: the Source | Rendered switch
         int actions = 0;    // buttons (Action flags)
     };
     // A clickable button painted over the text.
@@ -238,11 +259,50 @@ private:
     // Button::action of an image comparison's mode buttons (Button::hunk: the ImageMode).
     static constexpr int ImageModeButton = 0x800;
     static constexpr int ViewedButton = 0x1000;     // a file's "Viewed" checkbox
+    // A segment of a Markdown file's Source | Rendered switch (Button::hunk: 1 Rendered, 0 Source).
+    static constexpr int MarkdownModeButton = 0x2000;
     // Buttons that act (and show) while a staging operation runs.
     static bool alwaysActive(int action) {
         return action == CopyPathButton || action == MoveFromLink || action == MoveToLink || action == ImageModeButton ||
-               action == ViewedButton;
+               action == ViewedButton || action == MarkdownModeButton;
     }
+    // A row of rendered Markdown: one line of the file, rendered.
+    struct MdRow {
+        Markdown::Line line;
+        int offset = 0;   // characters before the rendered line: the +/- mark and a space
+        bool old = false; // a line of the old version (its pictures are the old version's)
+        QString mdPath;   // the file's path in that version (links are relative to it)
+    };
+    // A picture shown by rendered Markdown (the row holds an object for it).
+    struct Picture {
+        QString path;          // in the repository
+        QString source;        // as written
+        QString alt;
+        QByteArray data;       // the file, until decoded
+        QSize natural;         // its own size
+        QSize size;            // as shown
+        QImage image;          // decoded when first painted
+        QString error;
+        bool decoded = false;
+    };
+    // Renders a two-way diff of a Markdown file; false if it can't (the texts don't match the diff).
+    bool renderMarkdownFile(const FileDiff &f, const DiffLineInfo &fileMeta);
+    // Adds a rendered row: `prefix` (the +/- mark), then `line` of the file at `mdPath` (in its
+    // old version if `old`). Its pictures, found in `pictures` (repository path -> contents), are
+    // inserted as objects.
+    void addMarkdownRow(const QString &prefix, const Markdown::Line &line, bool old, const QString &mdPath, quint8 style,
+                        const DiffLineInfo &meta, const QList<WordRange> &words,
+                        const QHash<QString, QByteArray> &pictures);
+    int addPicture(const QString &mdPath, const Markdown::Span &span, const QHash<QString, QByteArray> &pictures);
+    void decodePicture(Picture &pic) const;
+    // The rendered row and the span under a viewport position (nulls if none).
+    const MdRow *markdownRowAt(const QPoint &pos, const Markdown::Span **span = nullptr) const;
+    QString markdownTip(const QPoint &pos) const;
+    // What rendered Markdown paints under the text of a row (`r`: its rectangle): code
+    // backgrounds, quote bars, rules.
+    void paintMarkdownRow(QPainter *p, const QRectF &r, const MdRow &row) const;
+    // Repaints the rendered rows: the switch was flipped.
+    void rerenderMarkdown();
     // An image file's two versions, shown above its diff.
     struct ImageDiff {
         QString path;
@@ -389,6 +449,15 @@ private:
     QHash<quint64, QPair<int, bool>> m_movedAt;   // (file index, line index) -> move, removed end
     int m_curFile = -1;                     // while rendering: index of the file in the diff
     QHash<int, int> m_movedOld, m_movedNew; // block number -> move of its removed / added line
+    QHash<int, int> m_mdRows;               // block number -> index into m_mdRowInfo
+    QList<MdRow> m_mdRowInfo;
+    QList<Picture> m_pictures;              // shown by rendered Markdown
+    // The file contents shown (showFileContents()), to show them again when the switch flips.
+    struct Contents {
+        QString path, text;
+        QHash<QString, QByteArray> pictures;
+    };
+    std::optional<Contents> m_contents;
     QList<ImageDiff> m_images;              // of the diff shown
     QHash<int, int> m_imageBlocks;          // block number -> index into m_images
     int m_imageMode = ImageSideBySide;

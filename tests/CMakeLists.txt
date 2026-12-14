@@ -18,6 +18,8 @@ gitq_test(tst_movedlines)
 gitq_test(tst_review)
 gitq_test(tst_commitmodel)
 gitq_test(tst_syntax)
+gitq_test(tst_markdown)
+target_compile_definitions(tst_markdown PRIVATE GITQ_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 gitq_test(tst_theme)
 gitq_test(tst_mainwindow)
 

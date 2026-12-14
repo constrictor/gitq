@@ -38,6 +38,7 @@ struct Settings {
     bool syntaxHighlighting = true;   // colour code in the diff pane
     bool markMoved = true;            // diff pane: mark code moved within or between files
     int imageDiffMode = 0;            // diff pane, changed images: 0 side by side, 1 onion skin, 2 swipe
+    bool renderMarkdown = true;       // diff pane: Markdown files rendered (false: their source)
     bool sideBySide = false;          // diff pane: old and new side by side
     int fileListMode = 0;             // file list of changes: 0 flat, 1 grouped by folder, 2 tree
     int diffContext = 3;
