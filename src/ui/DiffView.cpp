@@ -70,6 +70,18 @@ QString expandTabs(const QString &s) {
     return out;
 }
 
+// What stands for a carriage return in the text shown: QTextCursor::insertText() would take it
+// for a line break.
+constexpr QChar kCarriageReturn(0x240d);   // ␍
+
+// `s` with its carriage returns shown (as kCarriageReturn; the length stays the same).
+QString visibleControls(const QString &s) {
+    if (!s.contains(QLatin1Char('\r'))) return s;
+    QString out = s;
+    out.replace(QLatin1Char('\r'), kCarriageReturn);
+    return out;
+}
+
 } // namespace
 
 namespace {
@@ -326,13 +338,21 @@ protected:
         }
         default: break;
         }
+        highlightWords(n, text);
+        markWhitespaceErrors(n, text);
+    }
+
+private:
+    void highlightWords(int n, const QString &text) {
         auto it = m_view->m_wordRanges.constFind(n);
         if (it == m_view->m_wordRanges.cend()) return;
+        const Settings &st = Settings::instance();
         const bool colorWords = m_view->m_wordMode == DiffView::ColorWords;
         if (m_view->m_wordMode == DiffView::LineDiff) {
             // Changed words of a changed line: a stronger tint of the line's background, keeping
             // the syntax colours.
             for (const auto &r : *it) {
+                if (r.kind == DiffView::ErrorStyle) continue;
                 const QColor bg = DiffView::wordBg(r.kind == DiffView::OldStyle);
                 for (int i = r.start; i < r.start + r.len && i < text.size(); ++i) {
                     QTextCharFormat f = format(i);
@@ -343,13 +363,28 @@ protected:
             return;
         }
         for (const auto &r : *it) {
-            QTextCharFormat f = fg(r.kind == DiffView::OldStyle ? st.diffOldColor : st.diffNewColor);
+            if (r.kind == DiffView::ErrorStyle) continue;
+            QTextCharFormat f;
+            f.setForeground(r.kind == DiffView::OldStyle ? st.diffOldColor : st.diffNewColor);
             if (colorWords) f.setBackground(r.kind == DiffView::OldStyle ? st.diffOldBg : st.diffNewBg);
             setFormat(r.start, r.len, f);
         }
     }
 
-private:
+    // White space errors of an added line (DiffView::addWhitespaceErrors()), over everything else.
+    void markWhitespaceErrors(int n, const QString &text) {
+        if (!m_view->m_whitespaceErrors) return;
+        const QColor bg = DiffView::whitespaceErrorBg();
+        for (const auto &r : m_view->m_wordRanges.value(n)) {
+            if (r.kind != DiffView::ErrorStyle) continue;
+            for (int i = r.start; i < r.start + r.len && i < text.size(); ++i) {
+                QTextCharFormat f = format(i);
+                f.setBackground(bg);
+                setFormat(i, 1, f);
+            }
+        }
+    }
+
     // Syntax colours of a code line. The block state follows constructs spanning lines (block
     // comments, triple-quoted strings) separately for the old and new sides: removed lines continue
     // the old side's state, added lines the new side's, context lines both.
@@ -491,6 +526,7 @@ private:
             });
         }
         for (const auto &r : m_view->m_wordRanges.value(n)) {
+            if (r.kind == DiffView::ErrorStyle) continue;
             const QColor wbg = DiffView::wordBg(r.kind == DiffView::OldStyle);
             apply(r.start, r.len, [&](QTextCharFormat &c) { c.setBackground(wbg); });
         }
@@ -550,6 +586,7 @@ private:
         }
         setCurrentBlockState(oldState | (newState << 4));
         for (const auto &r : m_view->m_wordRanges.value(n)) {
+            if (r.kind == DiffView::ErrorStyle) continue;
             const QColor bg = DiffView::wordBg(r.kind == DiffView::OldStyle);
             for (int i = r.start; i < r.start + r.len && i < text.size(); ++i) {
                 QTextCharFormat f = format(i);
@@ -557,6 +594,7 @@ private:
                 setFormat(i, 1, f);
             }
         }
+        markWhitespaceErrors(n, text);
     }
 
     DiffView *m_view;
@@ -567,7 +605,8 @@ private:
 DiffView::DiffView(QWidget *parent) : QPlainTextEdit(parent) {
     document()->setDocumentLayout(new CenteredObjectLayout(document()));
     document()->documentLayout()->registerHandler(kObjectType, new HeaderObjects(this));
-    new DiffHighlighter(this);
+    m_highlighter = new DiffHighlighter(this);
+    m_whitespaceErrors = Settings::instance().whitespaceErrors;
     setVerticalScrollBar(new MarkerScrollBar(this));
     m_gutter = new LineGutter(this);
     m_resplitTimer = new QTimer(this);
@@ -850,6 +889,72 @@ void DiffView::showNearby(const NearbyRefs &n, int maxRefs) {
 QColor DiffView::wordBg(bool old) {
     const Settings &st = Settings::instance();
     return old ? Settings::mix(st.diffOldBg, st.diffOldColor, 0.22) : Settings::mix(st.diffNewBg, st.diffNewColor, 0.22);
+}
+
+QColor DiffView::whitespaceErrorBg() {
+    // git's "red background", softened so that a tab or a long run doesn't shout.
+    QColor c = Settings::instance().diffOldColor;
+    c.setAlphaF(Settings::darkTheme() ? 0.7 : 0.55);
+    return c;
+}
+
+QList<QPair<int, int>> DiffView::whitespaceErrorRanges(const QString &line) {
+    auto blank = [](QChar c) {
+        return c == QLatin1Char(' ') || c == QLatin1Char('\t') || c == QLatin1Char('\r') || c == kCarriageReturn;
+    };
+    QList<QPair<int, int>> out;
+    // Spaces just before a tab in the indent.
+    int indent = 0;
+    while (indent < line.size() && (line[indent] == QLatin1Char(' ') || line[indent] == QLatin1Char('\t'))) ++indent;
+    for (int i = 0; i < indent;) {
+        if (line[i] != QLatin1Char(' ')) {
+            ++i;
+            continue;
+        }
+        int j = i;
+        while (j < indent && line[j] == QLatin1Char(' ')) ++j;
+        if (j < indent) out.append({i, j - i});   // a tab follows
+        i = j;
+    }
+    // White space at the end (all of a blank line's).
+    int end = int(line.size());
+    while (end > 0 && blank(line[end - 1])) --end;
+    if (end < line.size()) {
+        out.removeIf([end](const QPair<int, int> &r) { return r.first + r.second > end; });   // in the trailing run
+        out.append({end, int(line.size()) - end});
+    }
+    return out;
+}
+
+void DiffView::addWhitespaceErrors(const QString &text, int from, int shift, QList<WordRange> *ranges) {
+    for (const auto &[start, len] : whitespaceErrorRanges(text.mid(from)))
+        ranges->append({start + from + shift, len, ErrorStyle});
+}
+
+void DiffView::setWhitespaceErrors(bool on) {
+    if (on == m_whitespaceErrors) return;
+    m_whitespaceErrors = on;
+    m_highlighter->rehighlight();
+}
+
+QString DiffView::whitespaceErrorAt(const QPoint &at) const {
+    if (!m_whitespaceErrors) return {};
+    const QTextCursor c = cursorForPosition(at);
+    const QTextBlock block = c.block();
+    const int n = block.blockNumber(), pos = c.positionInBlock();
+    // The character under the pointer (cursorForPosition() gives the nearest boundary).
+    const QRectF r = cursorRect(c);
+    const int ch = at.x() >= r.left() ? pos : pos - 1;
+    const QString text = block.text();
+    if (ch < 0 || ch >= text.size()) return {};
+    for (const WordRange &w : m_wordRanges.value(n)) {
+        if (w.kind != ErrorStyle || ch < w.start || ch >= w.start + w.len) continue;
+        if (text[ch] == kCarriageReturn) return tr("Carriage return: the line ends with CRLF");
+        if (w.start + w.len < text.size() && text[w.start + w.len] == QLatin1Char('\t'))
+            return tr("Space before a tab in the indent");
+        return tr("Trailing white space");
+    }
+    return {};
 }
 
 int DiffView::gutterWidth() const {
@@ -1394,6 +1499,10 @@ bool DiffView::viewportEvent(QEvent *e) {
             QToolTip::showText(he->globalPos(), tip, viewport());
             return true;
         }
+        if (const QString tip = whitespaceErrorAt(he->pos()); !tip.isEmpty()) {
+            QToolTip::showText(he->globalPos(), tip, viewport());
+            return true;
+        }
         bool old = false;
         if (const int move = moveAt(he->pos(), &old); move >= 0) {
             const MovedBlock &mb = m_moves[move];
@@ -1523,9 +1632,13 @@ void DiffView::appendDiff(const DiffResult &diff) {
 
 void DiffView::addBodyLine(const QString &text, quint8 style, const DiffLineInfo &meta, const QList<WordRange> &words,
                            int markLen) {
-    if (!words.isEmpty()) m_wordRanges.insert(int(m_meta.size()), words);
-    if (style == HunkStyle && m_curHunkActions) m_hunkActions.insert(int(m_meta.size()), m_curHunkActions);
-    m_pending << text;
+    const int block = int(m_meta.size());
+    QList<WordRange> ranges = words;
+    // Added lines' white space errors; not in rendered Markdown, where trailing spaces break lines.
+    if (style == NewStyle && !m_mdRows.contains(block)) addWhitespaceErrors(text, markLen, 0, &ranges);
+    if (!ranges.isEmpty()) m_wordRanges.insert(block, ranges);
+    if (style == HunkStyle && m_curHunkActions) m_hunkActions.insert(block, m_curHunkActions);
+    m_pending << visibleControls(text);
     m_meta.append(meta);
     if (m_curHunk >= 0 && m_meta.last().hunk < 0) m_meta.last().hunk = m_curHunk;
     m_style.append(style);
@@ -1686,6 +1799,8 @@ void DiffView::addSplitRows(const QString &path, const SideLine &left, const Sid
         lw.clear();
         rw.clear();
     }
+    QList<WordRange> rightErrors;
+    if (right.kind == QLatin1Char('+')) addWhitespaceErrors(right.text, 0, 0, &rightErrors);
     auto chunks = [w](const SideLine &l) {
         QStringList out;
         if (!l.kind.isNull())
@@ -1707,6 +1822,7 @@ void DiffView::addSplitRows(const QString &path, const SideLine &left, const Sid
         };
         clip(lw, 0, OldStyle);
         clip(rw, w + kSplitMiddle, NewStyle);
+        clip(rightErrors, w + kSplitMiddle, ErrorStyle);
         DiffLineInfo meta;
         meta.path = path;
         meta.kind = left.kind == QLatin1Char('-') ? QLatin1Char('-') : right.kind == QLatin1Char('+') ? QLatin1Char('+') : QLatin1Char(' ');
@@ -2407,7 +2523,7 @@ void DiffView::addMarkdownRow(const QString &prefix, const Markdown::Line &line,
     const QTextCharFormat plain = plainFormat();
     int at = 0;
     for (const auto &[pos, index] : std::as_const(objects)) {
-        if (pos > at) cur.insertText(text.mid(at, pos - at), plain);
+        if (pos > at) cur.insertText(visibleControls(text.mid(at, pos - at)), plain);
         QTextCharFormat fmt = plain;
         fmt.setObjectType(kObjectType);
         fmt.setProperty(kKindProp, int(PictureObject));
@@ -2415,7 +2531,7 @@ void DiffView::addMarkdownRow(const QString &prefix, const Markdown::Line &line,
         cur.insertText(QString(QChar::ObjectReplacementCharacter), fmt);
         at = pos + 1;
     }
-    if (at < text.size()) cur.insertText(text.mid(at), plain);
+    if (at < text.size()) cur.insertText(visibleControls(text.mid(at)), plain);
     if (!words.isEmpty()) m_wordRanges.insert(block, words);
     m_meta.append(meta);
     if (m_curHunk >= 0 && m_meta.last().hunk < 0) m_meta.last().hunk = m_curHunk;

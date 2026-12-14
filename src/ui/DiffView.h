@@ -18,6 +18,7 @@
 #include <optional>
 
 class QPainter;
+class QSyntaxHighlighter;
 class QTimer;
 
 namespace gitq {
@@ -115,11 +116,20 @@ public:
     // word diff choice doesn't apply). Takes effect with the next appendDiff().
     void setSideBySide(bool on);
     bool sideBySide() const { return m_sideBySide; }
+    // White space errors on added lines marked, as git diff --check finds them: trailing white space
+    // (a carriage return too) and spaces before a tab in the indent. A carriage return is always
+    // shown, as ␍.
+    void setWhitespaceErrors(bool on);
+    bool whitespaceErrors() const { return m_whitespaceErrors; }
+    // The white space errors of the text of an added line (start, length).
+    static QList<QPair<int, int>> whitespaceErrorRanges(const QString &line);
+    // What a white space error at `pos` of the row at viewport position `at` is; empty if none.
+    QString whitespaceErrorAt(const QPoint &at) const;
     // Whether the next showHeader() shows the commit message below the card ("Selected files only"
     // leaves it out: the files' diffs are what is wanted).
     void setShowMessage(bool on) { m_showMessage = on; }
-    // Which buttons the next appendDiff() shows; `hunks`: also on each hunk (when the diff shown is
-    // the plain one git applies, i.e. not ignoring white space and not an old / new version).
+    // Which buttons the next appendDiff() shows; `hunks`: also on each hunk (in Diff mode, not an
+    // old / new version).
     void setActions(ActionSet set, bool hunks) {
         m_actionSet = set;
         m_hunkActionsOn = hunks;
@@ -204,7 +214,7 @@ public:
     struct WordRange {
         int start;
         int len;
-        quint8 kind;   // OldStyle / NewStyle
+        quint8 kind;   // OldStyle / NewStyle; ErrorStyle: a white space error (setWhitespaceErrors())
     };
     // Ranges of the words that differ between two versions of a line, positions shifted by
     // `offset` (the +/- mark); returns how similar the lines are (0: nothing in common, 1: same).
@@ -473,6 +483,9 @@ private:
     double splitRightX() const;
     // Background of changed words (and of the gutter beside changed lines).
     static QColor wordBg(bool old);
+    static QColor whitespaceErrorBg();
+    // `ranges` plus the white space errors of `text` from `from` on (positions shifted by `shift`).
+    static void addWhitespaceErrors(const QString &text, int from, int shift, QList<WordRange> *ranges);
     void renderSubmodule(const SubmoduleChange &s);
     void appendLinkTo(QTextCursor &cur, const QString &label, const QString &href);
     void renderWordRun(const QStringList &dels, const QStringList &adds, const QString &path, int &oldNo, int &newNo);
@@ -515,6 +528,8 @@ private:
     QList<quint8> m_style;                  // per block
     QList<quint8> m_markLen;                // per block: length of the +/- marks at its start
     QHash<int, QList<WordRange>> m_wordRanges;
+    bool m_whitespaceErrors = true;
+    QSyntaxHighlighter *m_highlighter = nullptr;
     bool m_markMoved = true;
     QList<MovedBlock> m_moves;              // of the diff shown
     QList<MoveRows> m_moveRows;             // per move

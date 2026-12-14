@@ -77,6 +77,99 @@ private slots:
         QCOMPARE(d.files.size(), 1);
     }
 
+    void lineCompareMatchesGit() {
+        // Each option changes the diff, the same way as git's (hunk staging looks the hunks up in
+        // git's diff).
+        const QByteArray frob = "#include <stdio.h>\n\n// Frobs foo heartily\nint frobnitz(int foo)\n{\n    int i;\n"
+                                "    for(i = 0; i < 10; i++)\n    {\n        printf(\"Your answer is: \");\n"
+                                "        printf(\"%d\\n\", foo);\n    }\n}\n\nint fact(int n)\n{\n    if(n > 1)\n    {\n"
+                                "        return fact(n-1) * n;\n    }\n    return 1;\n}\n\nint main(int argc, char **argv)\n"
+                                "{\n    frobnitz(fact(10));\n}\n";
+        const QByteArray fib = "#include <stdio.h>\n\nint fib(int n)\n{\n    if(n > 2)\n    {\n"
+                               "        return fib(n-1) + fib(n-2);\n    }\n    return 1;\n}\n\n// Frobs foo heartily\n"
+                               "int frobnitz(int foo)\n{\n    int i;\n    for(i = 0; i < 10; i++)\n    {\n"
+                               "        printf(\"%d\\n\", foo);\n    }\n}\n\nint main(int argc, char **argv)\n{\n"
+                               "    frobnitz(fib(10));\n}\n";
+        QByteArray lines, blankAndChange;
+        for (int i = 1; i <= 20; ++i) {
+            lines += QByteArray::number(i) + '\n';
+            blankAndChange += (i == 15 ? QByteArray("fifteen") : QByteArray::number(i)) + '\n' + (i == 2 ? "\n" : "");
+        }
+        test::TestRepo r;
+        r.commit("a", {{"blank.txt", lines}, {"ih.txt", "1\n2\na\n\nb\n3\n4\n"}, {"p.c", frob},
+                       {"ws.txt", "a b\nkeep\n4\nx\n"}});
+        const QString b = r.commit("b", {{"blank.txt", blankAndChange}, {"ih.txt", "1\n2\na\n\nb\na\n\nb\n3\n4\n"},
+                                         {"p.c", fib}, {"ws.txt", "ab\nkeep\n4  \nx2\n"}});
+        Repository repo = r.open();
+        auto diff = [&](const LineCompare &c) {
+            DiffOptions o;
+            o.compare = c;
+            return DiffEngine::diffCommit(repo, Oid::fromHex(b), o);
+        };
+        auto fileHunks = [](const DiffResult &d, const QString &path) {
+            for (const FileDiff &f : d.files)
+                if (f.path() == path) return hunks(f.lines);
+            return QStringList();
+        };
+        auto changed = [&](const DiffResult &d, const QString &path) {
+            QStringList out;
+            for (const QString &l : fileHunks(d, path))
+                if (l.startsWith('-') || l.startsWith('+')) out << l;
+            return out;
+        };
+        LineCompare c;
+        const DiffResult plain = diff(c);
+        QCOMPARE(changed(plain, "ws.txt"), (QStringList{"-a b", "+ab", "-4", "-x", "+4  ", "+x2"}));
+        const QStringList blankHunks = fileHunks(plain, "blank.txt");
+        QCOMPARE(std::count_if(blankHunks.cbegin(), blankHunks.cend(), [](const QString &l) { return l.startsWith("@@"); }), 2);
+        const QList<std::pair<LineCompare, QStringList>> cases = [] {
+            QList<std::pair<LineCompare, QStringList>> out;
+            LineCompare x;
+            x.ignoreAllSpace = true;
+            out.append({x, {"-x", "+x2"}});
+            x = {};
+            x.ignoreSpaceChange = true;
+            out.append({x, {"-a b", "+ab", "-x", "+x2"}});
+            x = {};
+            x.ignoreSpaceAtEol = true;
+            out.append({x, {"-a b", "+ab", "-x", "+x2"}});
+            x = {};
+            x.ignoreBlankLines = true;
+            out.append({x, {}});
+            x = {};
+            x.algorithm = LineCompare::Patience;
+            out.append({x, {}});
+            x = {};
+            x.algorithm = LineCompare::Minimal;
+            out.append({x, {}});
+            x = {};
+            x.indentHeuristic = true;
+            out.append({x, {}});
+            return out;
+        }();
+        for (const auto &[compare, wsChanged] : cases) {
+            const DiffResult d = diff(compare);
+            QVERIFY(d.error.isEmpty());
+            QStringList args = {"diff-tree", "-p", "--no-color"};
+            args << compare.gitArgs() << b;
+            const QStringList want = hunks(r.git(args).split('\n', Qt::SkipEmptyParts));
+            QCOMPARE(allHunks(d), want);
+            if (!wsChanged.isEmpty()) QCOMPARE(changed(d, "ws.txt"), wsChanged);
+        }
+        // Blank lines: only the hunk with the other change; patience and the indent heuristic
+        // match up the lines differently.
+        LineCompare blank;
+        blank.ignoreBlankLines = true;
+        QCOMPARE(changed(diff(blank), "blank.txt"), (QStringList{"-15", "+fifteen"}));
+        LineCompare patience;
+        patience.algorithm = LineCompare::Patience;
+        QVERIFY(changed(plain, "p.c").contains("-// Frobs foo heartily"));
+        QVERIFY(!changed(diff(patience), "p.c").contains("-// Frobs foo heartily"));
+        LineCompare indent;
+        indent.indentHeuristic = true;
+        QVERIFY(fileHunks(diff(indent), "ih.txt") != fileHunks(plain, "ih.txt"));
+    }
+
     void combinedDiffMatchesGit() {
         test::TestRepo r;
         r.commit("base", {{"f.txt", "a\nb\nc\nd\ne\n"}});

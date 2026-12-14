@@ -149,6 +149,12 @@ void Settings::load() {
     fileListMode = q.value(QStringLiteral("fileListMode"), q.value(QStringLiteral("groupFiles"), false).toBool() ? 1 : 0).toInt();
     diffContext = q.value(QStringLiteral("diffContext"), diffContext).toInt();
     ignoreSpace = q.value(QStringLiteral("ignoreSpace"), ignoreSpace).toBool();
+    ignoreAllSpace = q.value(QStringLiteral("ignoreAllSpace"), ignoreAllSpace).toBool();
+    ignoreSpaceAtEol = q.value(QStringLiteral("ignoreSpaceAtEol"), ignoreSpaceAtEol).toBool();
+    ignoreBlankLines = q.value(QStringLiteral("ignoreBlankLines"), ignoreBlankLines).toBool();
+    diffAlgorithm = qBound(0, q.value(QStringLiteral("diffAlgorithm"), diffAlgorithm).toInt(), 2);
+    indentHeuristic = q.value(QStringLiteral("indentHeuristic"), indentHeuristic).toBool();
+    whitespaceErrors = q.value(QStringLiteral("whitespaceErrors"), whitespaceErrors).toBool();
     onlySelectedFiles = q.value(QStringLiteral("onlySelectedFiles"), onlySelectedFiles).toBool();
     wordDiff = q.value(QStringLiteral("wordDiff"), wordDiff).toInt();
     submoduleDiff = q.value(QStringLiteral("submoduleDiff"), submoduleDiff).toInt();
@@ -227,6 +233,12 @@ void Settings::save() const {
     q.remove(QStringLiteral("groupFiles"));
     q.setValue(QStringLiteral("diffContext"), diffContext);
     q.setValue(QStringLiteral("ignoreSpace"), ignoreSpace);
+    q.setValue(QStringLiteral("ignoreAllSpace"), ignoreAllSpace);
+    q.setValue(QStringLiteral("ignoreSpaceAtEol"), ignoreSpaceAtEol);
+    q.setValue(QStringLiteral("ignoreBlankLines"), ignoreBlankLines);
+    q.setValue(QStringLiteral("diffAlgorithm"), diffAlgorithm);
+    q.setValue(QStringLiteral("indentHeuristic"), indentHeuristic);
+    q.setValue(QStringLiteral("whitespaceErrors"), whitespaceErrors);
     q.setValue(QStringLiteral("onlySelectedFiles"), onlySelectedFiles);
     q.setValue(QStringLiteral("wordDiff"), wordDiff);
     q.setValue(QStringLiteral("submoduleDiff"), submoduleDiff);

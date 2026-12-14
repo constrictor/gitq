@@ -1,5 +1,6 @@
 #include "git/Staging.h"
 
+#include "git/DiffEngine.h"
 #include "git/GitCli.h"
 #include "git/GitPtr.h"
 #include "git/Repository.h"
@@ -8,6 +9,7 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSaveFile>
 
 #include <unistd.h>
@@ -118,6 +120,32 @@ QStringList hunkLines(const QByteArray &hunk) {
     QStringList lines = QString::fromUtf8(hunk).split(QLatin1Char('\n'));
     if (!lines.isEmpty() && lines.last().isEmpty()) lines.removeLast();
     return lines;
+}
+
+// `hunk` ("@@" line and the lines after it, as git diff gives them) with its context lines taken
+// from `old`, the version the hunk applies to. A diff ignoring white space has the new version's,
+// which may differ from it in white space, even in where there is any (-w).
+QByteArray withOldContext(const QByteArray &hunk, const QByteArray &old) {
+    static const QRegularExpression range(QStringLiteral("^@@ -(\\d+)(?:,(\\d+))? "));
+    const QList<QByteArray> lines = hunk.split('\n');
+    const auto m = range.match(QString::fromUtf8(lines.value(0)));
+    if (!m.hasMatch()) return hunk;
+    const QList<QByteArray> oldLines = old.split('\n');
+    int oldNo = m.captured(1).toInt() + (m.capturedLength(2) && m.captured(2).toInt() == 0 ? 1 : 0);
+    QByteArray out = lines[0];
+    for (int i = 1; i < lines.size(); ++i) {
+        QByteArray line = lines[i];
+        // A context line ending without a newline ("\" next) is left as it is.
+        const bool noNewline = i + 1 < lines.size() && lines[i + 1].startsWith('\\');
+        if (line.startsWith(' ')) {
+            if (!noNewline && oldNo >= 1 && oldNo <= oldLines.size()) line = ' ' + oldLines[oldNo - 1];
+            ++oldNo;
+        } else if (line.startsWith('-')) {
+            ++oldNo;
+        }
+        out += '\n' + line;
+    }
+    return out;
 }
 
 } // namespace
@@ -251,15 +279,14 @@ QString hunkRange(const QString &headerLine) {
 OpResult applyHunk(const Repository &repo, const HunkRef &hunk, HunkAction action, QList<DiscardBackup> *backups) {
     if (OpResult c = checkPaths(repo, {hunk.path}); !c.ok) return c;
     const int context = qMax(0, hunk.context);
-    // The same diff libgit2 showed: Myers without the indent heuristic, no renames, plain prefixes.
+    // The same diff libgit2 showed: its algorithm and white space options, no renames, plain prefixes.
     QStringList args = {QStringLiteral("-c"), QStringLiteral("core.quotePath=false"),
                         QStringLiteral("-c"), QStringLiteral("diff.suppressBlankEmpty=false"),
                         QStringLiteral("diff"), QStringLiteral("--no-color"), QStringLiteral("--no-ext-diff"),
                         QStringLiteral("--no-textconv"), QStringLiteral("--no-renames"),
-                        QStringLiteral("--diff-algorithm=myers"), QStringLiteral("--no-indent-heuristic"),
                         QStringLiteral("--src-prefix=a/"), QStringLiteral("--dst-prefix=b/"),
                         QStringLiteral("--inter-hunk-context=0"), QStringLiteral("-U%1").arg(context)};
-    if (hunk.ignoreSpaceChange) args << QStringLiteral("--ignore-space-change");
+    args << hunk.compare.gitArgs();
     if (action == UnstageHunk) args << QStringLiteral("--cached");
     args << QStringLiteral("--") << GitCli::literal(hunk.path);
     GitRun d = git(repo, args);
@@ -281,6 +308,18 @@ OpResult applyHunk(const Repository &repo, const HunkRef &hunk, HunkAction actio
         return OpResult::fail(QStringLiteral("%1 has changed since its diff was shown. The diff has been refreshed; "
                                              "please try again.").arg(hunk.path));
 
+    // Staged: the context lines as they are in the index, so that changes in white space only are
+    // left as they are there.
+    QByteArray body = *found;
+    bool exactContext = !hunk.compare.ignoresSpace();
+    if (!exactContext && action == StageHunk) {
+        bool inIndex = false;
+        const QByteArray old = DiffEngine::fileContents(repo, Oid::indexId(), hunk.path, &inIndex);
+        if (inIndex) {
+            body = withOldContext(body, old);
+            exactContext = true;
+        }
+    }
     if (action == DiscardHunk) {
         QList<DiscardBackup> made;
         QString error;
@@ -291,11 +330,11 @@ OpResult applyHunk(const Repository &repo, const HunkRef &hunk, HunkAction actio
     if (action != DiscardHunk) apply << QStringLiteral("--cached");
     if (action != StageHunk) apply << QStringLiteral("-R");
     if (context == 0) apply << QStringLiteral("--unidiff-zero");
-    // The context lines of a -b diff are the new version's, which may differ from the old one in
-    // white space.
-    if (hunk.ignoreSpaceChange) apply << QStringLiteral("--ignore-whitespace");
+    // Unstaged / discarded (applied in reverse to the new version): its context lines are that
+    // version's already; others, like the old version's, may differ from them in white space.
+    if (!exactContext && action == StageHunk) apply << QStringLiteral("--ignore-whitespace");
     apply << QStringLiteral("-");
-    GitRun r = git(repo, apply, patch.header + *found);
+    GitRun r = git(repo, apply, patch.header + body);
     return r.ok() ? OpResult{} : failed(r);
 }
 

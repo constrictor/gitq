@@ -438,6 +438,53 @@ void RepoTab::buildUi() {
         m_diff->applyFonts();
     });
     connect(moreMenu, &QMenu::aboutToShow, wrap, [wrap] { wrap->setChecked(Settings::instance().wrapDiff); });
+    QAction *wsErrors = moreMenu->addAction(tr("Mark white space errors"));
+    wsErrors->setObjectName(QStringLiteral("whitespaceErrors"));
+    wsErrors->setToolTip(tr("Trailing white space, a space before a tab in the indent and carriage returns on "
+                            "added lines, as git diff --check finds them"));
+    wsErrors->setCheckable(true);
+    wsErrors->setChecked(Settings::instance().whitespaceErrors);
+    connect(wsErrors, &QAction::toggled, this, [this](bool on) {
+        Settings::instance().whitespaceErrors = on;
+        m_diff->setWhitespaceErrors(on);
+    });
+    connect(moreMenu, &QMenu::aboutToShow, wsErrors,
+            [wsErrors] { wsErrors->setChecked(Settings::instance().whitespaceErrors); });
+    // How lines are matched up (LineCompare): white space, then the algorithm.
+    moreMenu->addSection(tr("White space"));
+    auto option = [&](const QString &text, const QString &tip, bool on, const char *name) {
+        QAction *a = moreMenu->addAction(text);
+        a->setObjectName(QLatin1String(name));
+        a->setToolTip(tip);
+        a->setCheckable(true);
+        a->setChecked(on);
+        return a;
+    };
+    const Settings &st = Settings::instance();
+    m_ignoreSpaceAction = option(tr("Ignore changes in amount of white space"), m_ignoreSpace->toolTip(),
+                                 st.ignoreSpace, "ignoreSpaceAction");
+    connect(m_ignoreSpaceAction, &QAction::toggled, m_ignoreSpace, &QToolButton::setChecked);
+    connect(m_ignoreSpace, &QToolButton::toggled, m_ignoreSpaceAction, &QAction::setChecked);
+    m_ignoreAllSpace = option(tr("Ignore all white space"), tr("Ignore white space when comparing lines (git diff -w)"),
+                              st.ignoreAllSpace, "ignoreAllSpace");
+    m_ignoreSpaceAtEol = option(tr("Ignore white space at line ends"),
+                                tr("Ignore changes in white space at the end of lines (git diff --ignore-space-at-eol)"),
+                                st.ignoreSpaceAtEol, "ignoreSpaceAtEol");
+    m_ignoreBlankLines = option(tr("Ignore blank lines"),
+                                tr("Ignore changes whose lines are all blank (git diff --ignore-blank-lines)"),
+                                st.ignoreBlankLines, "ignoreBlankLines");
+    moreMenu->addSection(tr("Diff algorithm"));
+    m_diffAlgorithm = new Choice({tr("Myers"), tr("Minimal"), tr("Patience")}, st.diffAlgorithm, m_diffPane);
+    m_diffAlgorithm->setObjectName(QStringLiteral("diffAlgorithm"));
+    const QStringList algorithmTips = {tr("git's default"), tr("Spend extra time to make the smallest possible diff"),
+                                       tr("Match up unique lines first: often clearer when code was reordered")};
+    for (QAction *a : m_diffAlgorithm->actions()) a->setToolTip(algorithmTips.value(a->data().toInt()));
+    moreMenu->addActions(m_diffAlgorithm->actions());
+    m_indentHeuristic = option(tr("Indent heuristic"),
+                               tr("Shift the boundaries of changes to where the indentation suggests they are, as "
+                                  "git diff does by default"),
+                               st.indentHeuristic, "indentHeuristic");
+    moreMenu->setToolTipsVisible(true);
     moreMenu->addSection(tr("Submodule changes"));
     moreMenu->addActions(m_submoduleMode->actions());
     more->setMenu(moreMenu);
@@ -551,12 +598,20 @@ void RepoTab::buildUi() {
         Settings &st = Settings::instance();
         st.diffContext = m_contextSpin->value();
         st.ignoreSpace = m_ignoreSpace->isChecked();
+        st.ignoreAllSpace = m_ignoreAllSpace->isChecked();
+        st.ignoreSpaceAtEol = m_ignoreSpaceAtEol->isChecked();
+        st.ignoreBlankLines = m_ignoreBlankLines->isChecked();
+        st.diffAlgorithm = m_diffAlgorithm->currentIndex();
+        st.indentHeuristic = m_indentHeuristic->isChecked();
         st.wordDiff = m_wordDiff->currentIndex();
         st.submoduleDiff = m_submoduleMode->currentIndex();
         startDiff();
     };
     connect(m_contextSpin, &QSpinBox::valueChanged, this, redisplay);
     connect(m_ignoreSpace, &QToolButton::toggled, this, redisplay);
+    for (QAction *a : {m_ignoreAllSpace, m_ignoreSpaceAtEol, m_ignoreBlankLines, m_indentHeuristic})
+        connect(a, &QAction::toggled, this, redisplay);
+    connect(m_diffAlgorithm, &Choice::currentIndexChanged, this, redisplay);
     connect(m_wordDiff, &Choice::currentIndexChanged, this, redisplay);
     connect(m_submoduleMode, &Choice::currentIndexChanged, this, redisplay);
     for (QToolButton *b : {m_modeDiff, m_modeOld, m_modeNew})
@@ -1103,7 +1158,12 @@ void RepoTab::showRangeDiff(const Oid &from, const Oid &to, const QString &heade
 DiffOptions RepoTab::diffOptions() const {
     DiffOptions o;
     o.context = m_contextSpin->value();
-    o.ignoreSpaceChange = m_ignoreSpace->isChecked();
+    o.compare.ignoreSpaceChange = m_ignoreSpace->isChecked();
+    o.compare.ignoreAllSpace = m_ignoreAllSpace->isChecked();
+    o.compare.ignoreSpaceAtEol = m_ignoreSpaceAtEol->isChecked();
+    o.compare.ignoreBlankLines = m_ignoreBlankLines->isChecked();
+    o.compare.algorithm = m_diffAlgorithm->currentIndex();
+    o.compare.indentHeuristic = m_indentHeuristic->isChecked();
     if (Settings::instance().limitDiffs) o.paths = m_opts.paths;
     o.submodules = m_submoduleMode->currentIndex();
     o.expandSubmodules = QStringList(m_expandedSubmodules.cbegin(), m_expandedSubmodules.cend());
@@ -2210,7 +2270,7 @@ void RepoTab::hunkAction(const QString &path, int hunk, int action) {
         HunkRef ref;
         ref.path = path;
         ref.context = diffOptions().context;
-        ref.ignoreSpaceChange = diffOptions().ignoreSpaceChange;
+        ref.compare = diffOptions().compare;
         ref.header = f.lines[hunks[hunk].start];
         ref.body = f.lines.mid(hunks[hunk].start + 1, hunks[hunk].end - hunks[hunk].start - 1);
         const Ops::HunkAction op = action == DiffView::StageAction     ? Ops::StageHunk

@@ -28,6 +28,7 @@ pkg_check_modules(LIBGIT2 REQUIRED IMPORTED_TARGET libgit2>=1.7)
 add_library(gitq_core STATIC
   src/git/GitPtr.h
   src/git/Oid.h
+  src/git/LineCompare.h
   src/git/CommitInfo.h
   src/git/Repository.h src/git/Repository.cpp
   src/git/RevArgs.h src/git/RevArgs.cpp
