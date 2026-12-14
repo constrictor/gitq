@@ -115,7 +115,8 @@ gitq fills the gap with a fast, focused history browser that:
   from the repository at each side's version. A Source | Rendered switch on the header bar applies
   to all Markdown files and is remembered. Also in Full tree mode and the review window.
 - Each file's diff starts with a header bar (status, path, line counts); the bar of the file being
-  read sticks to the top, and a button after the path copies it to the clipboard.
+  read sticks to the top, and a button after the path copies it to the clipboard. Mode changes and
+  rename similarity are chips on the bar (`+x`, `renamed 92%`) instead of raw extended header lines.
 - Search within the diff.
 - Submodule changes: the submodule's commits between the two recorded commits, and optionally its
   file changes shown inline as files under the submodule's path (by expanding the submodule's node

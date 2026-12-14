@@ -116,6 +116,10 @@ public:
     // word diff choice doesn't apply). Takes effect with the next appendDiff().
     void setSideBySide(bool on);
     bool sideBySide() const { return m_sideBySide; }
+    // The chips on the header bar of the file at `path` ("+x", "renamed 92%", ...), and where the
+    // `i`-th one is in the viewport (null if not shown).
+    QStringList headerChips(const QString &path) const;
+    QRectF headerChip(const QString &path, int i) const;
     // White space errors on added lines marked, as git diff --check finds them: trailing white space
     // (a carriage return too) and spaces before a tab in the indent. A carriage return is always
     // shown, as ␍.
@@ -278,7 +282,20 @@ private:
         bool submodule = false;
         bool markdown = false;   // a Markdown file: the Source | Rendered switch
         int actions = 0;    // buttons (Action flags)
+        // Chips after the path: how the file's mode changed, how similar a renamed or copied file
+        // is (from its diff's extended header lines, which are then not shown).
+        struct Chip {
+            QString text, tip;
+        };
+        QList<Chip> chips;
     };
+    static QList<FileHeader::Chip> chipsOf(const FileDiff &f);
+    // Adds the lines of a file's diff before its first hunk that are shown: not the paths, nor what
+    // the header bar's chips show, nor "Binary files differ" for images; a note if nothing at all
+    // would be shown.
+    void addFileMetaLines(const FileDiff &f, const DiffLineInfo &fileMeta);
+    // The tooltip of a header bar's chip at a viewport position (empty if none).
+    QString chipTipAt(const QPointF &pos) const;
     // A clickable button painted over the text.
     struct Button {
         QRectF rect;
@@ -424,6 +441,7 @@ private:
         double dirWidth = 0;
         QString dir, name;       // as shown (elided); both empty when there is no room
         QRectF copy;             // the copy button after the name (null: no room)
+        QList<QRectF> chips;     // FileHeader::chips after it (none if there is no room for them all)
     };
     HeaderLayout headerLayout(const QRectF &r, const FileHeader &h) const;
     // The right end of a header bar: buttons, line counts and change bar or "binary", "submodule".
