@@ -289,27 +289,39 @@ void addSubmodule(const Repository &repo, SubmoduleChange s, FileDiff f, DiffRes
     if (!inner.files.isEmpty()) appendSubmoduleFiles(r, std::move(inner), path);
 }
 
-// One side of a file of a diff: its blob, or the work tree file. Empty when the side has no file or
-// it is bigger than `max`.
-QByteArray sideContents(const Repository &repo, const git_diff_file &df, bool workdir, qint64 max) {
-    if (df.mode == 0 || df.mode == GIT_FILEMODE_COMMIT) return {};
-    if (!git_oid_is_zero(&df.id)) {
+// One side of a file of a diff: blob `id`, or (`workdir`) the work tree file at `path`. Empty and
+// not `ok` when it can't be read or is bigger than `max`.
+QByteArray readSide(const Repository &repo, const Oid &id, const QString &path, bool workdir, qint64 max, bool *ok) {
+    *ok = false;
+    if (!id.isNull()) {
         git_blob *b = nullptr;
-        if (git_blob_lookup(&b, repo.raw(), &df.id) == 0) {
+        if (git_blob_lookup(&b, repo.raw(), id.ptr()) == 0) {
             BlobPtr guard(b);
             if (qint64(git_blob_rawsize(b)) > max) return {};
+            *ok = true;
             return QByteArray(static_cast<const char *>(git_blob_rawcontent(b)), qsizetype(git_blob_rawsize(b)));
         }
         git_error_clear();
     }
     if (!workdir || repo.workdir().isEmpty()) return {};   // a work tree file isn't in the object database
-    QFile f(QDir(repo.workdir()).filePath(QString::fromUtf8(df.path)));
+    QFile f(QDir(repo.workdir()).filePath(path));
     if (f.size() > max || !f.open(QIODevice::ReadOnly)) return {};
+    *ok = true;
     return f.readAll();
+}
+
+Oid sideId(const git_diff_file &df) { return git_oid_is_zero(&df.id) ? Oid() : Oid(df.id); }
+
+// One side of a file of a diff (see readSide()). Empty when the side has no file.
+QByteArray sideContents(const Repository &repo, const git_diff_file &df, bool workdir, qint64 max) {
+    if (df.mode == 0 || df.mode == GIT_FILEMODE_COMMIT) return {};
+    bool ok = false;
+    return readSide(repo, sideId(df), QString::fromUtf8(df.path), workdir, max, &ok);
 }
 
 DiffResult fromGitDiff(const Repository &repo, git_diff *diff, const DiffOptions &o, Sides sides, int depth) {
     DiffResult r;
+    r.context = qMax(0, o.context);
     if (o.detectRenames) {
         git_diff_find_options fo = GIT_DIFF_FIND_OPTIONS_INIT;
         fo.flags = GIT_DIFF_FIND_RENAMES;
@@ -332,6 +344,10 @@ DiffResult fromGitDiff(const Repository &repo, git_diff *diff, const DiffOptions
         if (d->status == GIT_DELTA_ADDED || d->status == GIT_DELTA_UNTRACKED) f.oldPath.clear();
         f.status = statusChar(d->status);
         f.binary = d->flags & GIT_DIFF_FLAG_BINARY;
+        f.oldId = sideId(d->old_file);
+        f.newId = sideId(d->new_file);
+        f.oldWorkdir = sides.oldWorkdir;
+        f.newWorkdir = sides.newWorkdir;
         BufGuard buf;
         if (p && git_patch_to_buf(&buf.buf, p) == 0) f.lines = splitText(buf.bytes());
         git_error_clear();
@@ -1018,6 +1034,41 @@ QHash<QString, QByteArray> DiffEngine::markdownPictures(const Repository &repo, 
         out.insert(path, data);
     }
     return out;
+}
+
+bool DiffEngine::fileVersions(const Repository &repo, const DiffResult &diff, const FileDiff &f, QStringList *oldLines,
+                              QStringList *newLines) {
+    oldLines->clear();
+    newLines->clear();
+    if (f.numParents > 1 || f.binary || f.submodule >= 0 || !f.title.isEmpty()) return false;
+    // A file inside a submodule: its blobs are in the submodule's repository, its paths relative
+    // to that.
+    Repository sub;
+    const Repository *where = &repo;
+    QString prefix;
+    if (!f.inSubmodule.isEmpty()) {
+        const SubmoduleChange *s = diff.submoduleFor(f.path());
+        if (!s || s->repoPath.isEmpty()) return false;
+        try {
+            sub = Repository::open(s->repoPath);
+        } catch (const GitError &) {
+            return false;
+        }
+        where = &sub;
+        prefix = s->path + QLatin1Char('/');
+    }
+    auto side = [&](const QString &path, const Oid &id, bool workdir, QStringList *out) {
+        if (path.isEmpty()) return true;   // added / deleted: no such side
+        if (!path.startsWith(prefix)) return false;
+        bool ok = false;
+        const QByteArray data = readSide(*where, id, path.mid(prefix.size()), workdir, kMaxVersionBytes, &ok);
+        if (ok) *out = splitText(data);
+        return ok;
+    };
+    if (side(f.oldPath, f.oldId, f.oldWorkdir, oldLines) && side(f.newPath, f.newId, f.newWorkdir, newLines)) return true;
+    oldLines->clear();
+    newLines->clear();
+    return false;
 }
 
 bool DiffEngine::isImagePath(const QString &path) {

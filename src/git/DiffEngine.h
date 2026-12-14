@@ -84,6 +84,10 @@ struct FileDiff {
     // DiffEngine::resolveMarkdownLink() gives it -> contents). Pictures not found or too big are
     // left out.
     QHash<QString, QByteArray> oldPictures, newPictures;
+    // Where the two versions are (DiffEngine::fileVersions()): their blobs (null when the side has
+    // no file or its id isn't known) and whether a side is the work tree file.
+    Oid oldId, newId;
+    bool oldWorkdir = false, newWorkdir = false;
 
     QString path() const { return newPath.isEmpty() ? oldPath : newPath; }
     // Numbers of added and removed lines (for combined diffs: lines added / removed against any parent).
@@ -100,6 +104,7 @@ struct DiffResult {
     QList<FileDiff> files;            // a submodule's file changes follow its entry
     QList<SubmoduleChange> submodules;
     QString error;
+    int context = -1;                 // lines of context the hunks were made with (-1: not known)
 
     // The expanded submodule whose files contain `path`, or the submodule at `path` itself.
     const SubmoduleChange *submoduleFor(const QString &path) const;
@@ -133,6 +138,13 @@ public:
     // Contents of a file at a commit (pseudo ids read from index / work tree). A path inside a
     // submodule is read from the submodule's repository at the commit recorded for it.
     static QByteArray fileContents(const Repository &repo, const Oid &id, const QString &path, bool *found = nullptr);
+    // Both versions of a file of a two-way diff, `diff` being the diff it is from, split into
+    // lines as its hunks have them: to show the unchanged lines between the hunks. A side without
+    // the file (added / deleted) is empty. False if they can't be read: a combined diff, a binary
+    // file or a submodule, a side gone or bigger than kMaxVersionBytes.
+    static bool fileVersions(const Repository &repo, const DiffResult &diff, const FileDiff &f, QStringList *oldLines,
+                             QStringList *newLines);
+    static constexpr qint64 kMaxVersionBytes = 32 * 1024 * 1024;
 
     // Whether `path` at commit `id` (or the index / work tree) is a submodule or inside one whose
     // repository is available.
