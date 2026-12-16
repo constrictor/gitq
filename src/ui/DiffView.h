@@ -188,6 +188,22 @@ public:
     // as the sticky header shows it after the path; empty if none.
     QString stickyFunction() const;
 
+    // Symbol renames: a word swapped for the same other word on kMinRenameLines changed lines or
+    // more, where that (with other such renames) is all that changed, in files of a known language
+    // (Syntax::languageFor(): code, not text). A banner at the top of the
+    // diff names them; folded (Settings::foldRenames), each such removed and added line is one row,
+    // the new line with the renamed words marked, so that the other changes stand out. Side by
+    // side, the pair keeps its row, tinted as a rename. Line diffs of two-way diffs in Diff mode.
+    void setFoldRenames(bool on);
+    bool foldRenames() const;
+    static constexpr int kMinRenameLines = 3;
+    // The renames of the diff shown, most lines first: "from → to" and how many lines.
+    QList<QPair<QString, int>> renames() const;
+    // Rows that are folded renames.
+    int renameRows() const { return int(m_renameRows.size()); }
+    // The banner's button (folds or unfolds), in viewport coordinates; null if not shown.
+    QRectF foldRenamesButton() const;
+
     void scrollToFile(const QString &path);
     void scrollToTop();
     QString fileAtTop() const;
@@ -237,7 +253,8 @@ public:
     struct WordRange {
         int start;
         int len;
-        quint8 kind;   // OldStyle / NewStyle; ErrorStyle: a white space error (setWhitespaceErrors())
+        quint8 kind;   // OldStyle / NewStyle; ErrorStyle: a white space error (setWhitespaceErrors());
+                       // RenameStyle: a renamed word (setFoldRenames())
     };
     // Ranges of the words that differ between two versions of a line, positions shifted by
     // `offset` (the +/- mark); returns how similar the lines are (0: nothing in common, 1: same).
@@ -245,6 +262,12 @@ public:
                                QList<WordRange> *newRanges);
     // Pairs (old index, new index) of similar lines in a change, in order.
     static QList<QPair<int, int>> pairSimilarLines(const QStringList &olds, const QStringList &news);
+    // The words swapped (old, new) between two versions of a line if that is all that changed:
+    // identifiers replaced one for one; none otherwise. `newRanges`: where the new words are,
+    // shifted by `offset`; `oldRanges` likewise.
+    static QList<QPair<QString, QString>> wordSwaps(const QString &oldText, const QString &newText, int offset = 0,
+                                                    QList<WordRange> *oldRanges = nullptr,
+                                                    QList<WordRange> *newRanges = nullptr);
 
 signals:
     void commitLinkActivated(const gitq::Oid &id);
@@ -281,6 +304,8 @@ private:
         HeaderStyle, PlainStyle, OldStyle, NewStyle, HunkStyle, FileSepStyle, ErrorStyle, MetaStyle,
         SplitStyle,   // a side-by-side row; see m_splitRows
         GapStyle,     // the place of unchanged lines not shown, with buttons to show them; see m_gapRows
+        RenameStyle,  // a removed and an added line differing by a rename, folded; see m_renameRows
+        BannerStyle,  // the banner naming the renames
     };
     // A side-by-side row: the old side in the first m_splitWidth characters, the new side after
     // kSplitMiddle more. Kinds: '-' removed, '+' added, ' ' context, null for no line.
@@ -347,10 +372,12 @@ private:
     // Buttons that act (and show) while a staging operation runs.
     // The "Whole function" button on a hunk line (Button::hunk: the hunk).
     static constexpr int FunctionButton = 0x20000;
+    // The renames banner's button.
+    static constexpr int FoldRenamesButton = 0x40000;
     static bool alwaysActive(int action) {
         return action == CopyPathButton || action == MoveFromLink || action == MoveToLink || action == ImageModeButton ||
                action == ViewedButton || action == MarkdownModeButton || isExpandButton(action) ||
-               action == FunctionButton;
+               action == FunctionButton || action == FoldRenamesButton;
     }
     // Unchanged lines shown between the hunks of a file.
     struct Expansion {
@@ -402,6 +429,18 @@ private:
     int blockBelow(const QRectF &sticky) const;
     // Rows were inserted at `from`: the per-row bookkeeping from there on moves down by `k`.
     void shiftBlocks(int from, int k);
+    // Finds the renames of `diff` (m_renames, m_renameFolds) before it is rendered.
+    void findRenames(const DiffResult &diff);
+    // While rendering a file: the folded renames among a run's removed and added lines (indices in
+    // FileDiff::lines), as pairs of positions in the two lists, in order.
+    QList<QPair<int, int>> foldsIn(const QList<int> &dels, const QList<int> &adds) const;
+    // Adds a folded rename's row (unified): the added line, its words marked; `oldText` for its tooltip.
+    void addRenameRow(const QString &oldText, const QString &newText, const DiffLineInfo &meta);
+    QString bannerText() const;
+    std::optional<Button> bannerButton() const;
+    static QColor renameColor();
+    static QColor renameBg();
+    static QColor renameWordBg();
     // A row of rendered Markdown: one line of the file, rendered.
     struct MdRow {
         Markdown::Line line;
@@ -609,7 +648,15 @@ private:
     double m_onion = 0.5, m_swipe = 0.5;
     VersionsReader m_versionsReader;
     QHash<QString, Expansion> m_expansions; // by path; kept across renders
-    QHash<int, int> m_functionRows;        // block number of a hunk line with a "Whole function" button -> its hunk
+    QHash<int, int> m_functionRows;         // block number of a hunk line with a "Whole function" button -> its hunk
+    struct Rename {
+        QString from, to;
+        int lines = 0;   // line pairs folded (where it, with other renames, is all that changed)
+    };
+    QList<Rename> m_renames;                // of the diff shown, most lines first
+    QHash<quint64, int> m_renameFolds;      // (file, added line's index in FileDiff::lines) -> removed line's
+    QHash<int, QString> m_renameRows;       // block number of a folded rename -> the removed line's text
+    int m_bannerBlock = -1;                 // block number of the renames' banner
     mutable int m_functionCacheBlock = -1;  // functionAt(): the last row asked for and its answer; reset
     mutable QString m_functionCache;        // when the document changes
     QHash<int, GapRow> m_gapRows;           // block number of a gap row or of a hunk line with a gap's buttons

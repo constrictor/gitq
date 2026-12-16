@@ -106,6 +106,10 @@ gitq fills the gap with a fast, focused history browser that:
   removed in one place and added in another, within a file or between files, indentation aside
   unless the lines stay where they were) is shown in colours of its own, each run linking to its
   other end. Line diffs only; a preference turns it off.
+- Symbol renames (the same identifier swapped for another on at least three changed lines of
+  code, where such swaps are all that changed) are named in a banner, and each such pair of lines is folded
+  into one row so that the other changes stand out; the banner and the ⋯ menu unfold them. Line
+  diffs only.
 - Images (PNG, JPEG, GIF, BMP, WebP, SVG and the other formats Qt reads) are shown instead of
   "Binary files differ": both versions side by side at the same scale, as an onion skin (the new
   version over the old one, its opacity on a slider) or with a swipe divider dragged across them.

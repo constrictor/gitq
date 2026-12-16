@@ -125,6 +125,13 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   A run must hold at least 20 letters and digits, so a stray `}` doesn't count. Lines that only
   changed their indentation are still found moved, but not when they stay in place (code wrapped in
   a new `if`). Preferences can turn this off.
+  Symbol renames are folded: when the same word is swapped for another on three changed lines or
+  more of code (files of a language the syntax colours know) and that is all that changed on them,
+  a banner at the top of the diff names the rename (*Renamed: m_count → m_total on 37 lines,
+  folded*) and each such removed and added line is one row, marked `~` and tinted amber, the new
+  word marked and the old line in its tooltip, so that the real changes stand out. Side by side, the pair keeps its row with the same tint. The banner's
+  *Show as changes* (or *Fold symbol renames* in the ⋯ menu) shows them as ordinary changes. Line
+  diffs only: word diffs show the swapped words anyway.
   A changed image (PNG, JPEG, GIF, BMP, WebP, SVG...) is shown rather than "Binary files differ":
   *Side by side* puts both versions next to each other at the same scale, *Onion skin* lays the new
   one over the old with a slider for its opacity, and *Swipe* shows the old version left of a divider

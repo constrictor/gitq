@@ -155,6 +155,7 @@ void Settings::load() {
     diffAlgorithm = qBound(0, q.value(QStringLiteral("diffAlgorithm"), diffAlgorithm).toInt(), 2);
     indentHeuristic = q.value(QStringLiteral("indentHeuristic"), indentHeuristic).toBool();
     whitespaceErrors = q.value(QStringLiteral("whitespaceErrors"), whitespaceErrors).toBool();
+    foldRenames = q.value(QStringLiteral("foldRenames"), foldRenames).toBool();
     onlySelectedFiles = q.value(QStringLiteral("onlySelectedFiles"), onlySelectedFiles).toBool();
     wordDiff = q.value(QStringLiteral("wordDiff"), wordDiff).toInt();
     submoduleDiff = q.value(QStringLiteral("submoduleDiff"), submoduleDiff).toInt();
@@ -239,6 +240,7 @@ void Settings::save() const {
     q.setValue(QStringLiteral("diffAlgorithm"), diffAlgorithm);
     q.setValue(QStringLiteral("indentHeuristic"), indentHeuristic);
     q.setValue(QStringLiteral("whitespaceErrors"), whitespaceErrors);
+    q.setValue(QStringLiteral("foldRenames"), foldRenames);
     q.setValue(QStringLiteral("onlySelectedFiles"), onlySelectedFiles);
     q.setValue(QStringLiteral("wordDiff"), wordDiff);
     q.setValue(QStringLiteral("submoduleDiff"), submoduleDiff);

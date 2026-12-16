@@ -450,6 +450,18 @@ void RepoTab::buildUi() {
     });
     connect(moreMenu, &QMenu::aboutToShow, wsErrors,
             [wsErrors] { wsErrors->setChecked(Settings::instance().whitespaceErrors); });
+    QAction *folds = moreMenu->addAction(tr("Fold symbol renames"));
+    folds->setObjectName(QStringLiteral("foldRenames"));
+    folds->setToolTip(tr("Show each changed line where only a rename (the same word swapped on %1 lines or more) "
+                         "changed as one row, so that the other changes stand out")
+                          .arg(DiffView::kMinRenameLines));
+    folds->setCheckable(true);
+    folds->setChecked(Settings::instance().foldRenames);
+    connect(folds, &QAction::toggled, this, [this](bool on) { m_diff->setFoldRenames(on); });
+    connect(moreMenu, &QMenu::aboutToShow, folds, [folds] {
+        const QSignalBlocker quiet(folds);   // the banner's button may have changed it
+        folds->setChecked(Settings::instance().foldRenames);
+    });
     // How lines are matched up (LineCompare): white space, then the algorithm.
     moreMenu->addSection(tr("White space"));
     auto option = [&](const QString &text, const QString &tip, bool on, const char *name) {
