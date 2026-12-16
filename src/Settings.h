@@ -49,6 +49,7 @@ struct Settings {
     int diffAlgorithm = 0;            // LineCompare::Algorithm: 0 Myers, 1 minimal, 2 patience
     bool indentHeuristic = false;
     bool whitespaceErrors = true;     // diff pane: mark white space errors on added lines (git diff --check)
+    bool foldRenames = true;          // diff pane: lines where only a symbol rename changed are one row
     bool onlySelectedFiles = false;   // the diff shows only the files selected in the file list
     int wordDiff = 0;            // 0 line diff, 1 markup words, 2 color words
     int submoduleDiff = 1;       // DiffOptions::Submodules: 0 summary, 1 commits, 2 full diff

@@ -65,6 +65,14 @@ bool isFunctionLine(const QString &line) {
     return !line.isEmpty() && (line[0].isLetter() || line[0] == QLatin1Char('_') || line[0] == QLatin1Char('$'));
 }
 
+// Whether `word` is an identifier: a letter or '_', then letters, digits and '_'.
+bool isIdentifier(const QString &word) {
+    if (word.isEmpty() || !(word[0].isLetter() || word[0] == QLatin1Char('_'))) return false;
+    for (QChar c : word)
+        if (!c.isLetterOrNumber() && c != QLatin1Char('_')) return false;
+    return true;
+}
+
 // What a hunk's "@@" line names after its ranges: the function line above the hunk.
 QString hunkContext(const QString &line) {
     int marks = 0;
@@ -415,6 +423,13 @@ protected:
             setFormat(0, qMin(marks, int(text.size())), mark);
             break;
         }
+        case DiffView::RenameStyle: {
+            QTextCharFormat mark = fg(DiffView::renameColor());
+            mark.setFontWeight(QFont::Bold);
+            setFormat(0, qMin(marks, int(text.size())), mark);
+            break;
+        }
+        case DiffView::BannerStyle: setFormat(0, int(text.size()), fg(st.fgColor)); break;
         case DiffView::HunkStyle: setFormat(0, int(text.size()), fg(st.diffHunkColor)); break;
         case DiffView::MetaStyle: setFormat(0, int(text.size()), fg(Settings::mix(st.fgColor, st.bgColor, 0.5))); break;
         case DiffView::ErrorStyle: setFormat(0, int(text.size()), fg(Qt::red)); break;
@@ -446,7 +461,8 @@ private:
             // the syntax colours.
             for (const auto &r : *it) {
                 if (r.kind == DiffView::ErrorStyle) continue;
-                const QColor bg = DiffView::wordBg(r.kind == DiffView::OldStyle);
+                const QColor bg = r.kind == DiffView::RenameStyle ? DiffView::renameWordBg()
+                                                                  : DiffView::wordBg(r.kind == DiffView::OldStyle);
                 for (int i = r.start; i < r.start + r.len && i < text.size(); ++i) {
                     QTextCharFormat f = format(i);
                     f.setBackground(bg);
@@ -487,7 +503,8 @@ private:
             !Settings::instance().syntaxHighlighting)
             return;
         const DiffLineInfo &meta = m_view->m_meta[n];
-        if (meta.kind.isNull() || (style != DiffView::OldStyle && style != DiffView::NewStyle && style != DiffView::PlainStyle))
+        if (meta.kind.isNull() || (style != DiffView::OldStyle && style != DiffView::NewStyle &&
+                                   style != DiffView::PlainStyle && style != DiffView::RenameStyle))
             return;
         auto it = m_languages.constFind(meta.path);
         if (it == m_languages.cend()) it = m_languages.insert(meta.path, Syntax::languageFor(meta.path));
@@ -680,7 +697,8 @@ private:
         setCurrentBlockState(oldState | (newState << 4));
         for (const auto &r : m_view->m_wordRanges.value(n)) {
             if (r.kind == DiffView::ErrorStyle) continue;
-            const QColor bg = DiffView::wordBg(r.kind == DiffView::OldStyle);
+            const QColor bg = r.kind == DiffView::RenameStyle ? DiffView::renameWordBg()
+                                                              : DiffView::wordBg(r.kind == DiffView::OldStyle);
             for (int i = r.start; i < r.start + r.len && i < text.size(); ++i) {
                 QTextCharFormat f = format(i);
                 f.setBackground(bg);
@@ -743,6 +761,8 @@ void DiffView::clearAll() {
     m_hunkActions.clear();
     m_gapRows.clear();
     m_functionRows.clear();
+    m_renameRows.clear();
+    m_bannerBlock = -1;
     m_pressedButton.reset();
     m_hoverButton = {};
     m_busyHunkFile.clear();   // its hunks are numbered anew
@@ -1126,11 +1146,15 @@ void DiffView::paintGutter(QPaintEvent *e) {
             p.fillRect(QRectF(0, r.top(), w - 1, r.height()),
                        moved ? Settings::mix(movedBg(old), movedColor(old), 0.15) : wordBg(old));
         }
+        if (n < m_style.size() && m_style[n] == RenameStyle)
+            p.fillRect(QRectF(0, r.top(), w - 1, r.height()), Settings::mix(renameBg(), renameColor(), 0.12));
         if (auto split = m_splitRows.constFind(n); split != m_splitRows.cend()) {
             // Side by side: the old side's numbers here, the new side's between the columns.
             if (split->left == QLatin1Char('-'))
                 p.fillRect(QRectF(0, r.top(), w - 1, r.height()),
                            m_movedOld.contains(n) ? Settings::mix(movedBg(true), movedColor(true), 0.15) : wordBg(true));
+            else if (split->left == QLatin1Char('~'))
+                p.fillRect(QRectF(0, r.top(), w - 1, r.height()), Settings::mix(renameBg(), renameColor(), 0.12));
             if (m_meta[n].oldLine > 0) {
                 p.setPen(number);
                 p.drawText(QRectF(0, r.top(), column - 4, lineH), Qt::AlignRight | Qt::AlignVCenter,
@@ -1201,6 +1225,7 @@ void DiffView::paintEvent(QPaintEvent *e) {
                     const bool moved = (old ? m_movedOld : m_movedNew).contains(n);
                     if (kind.isNull()) p.fillRect(rr, filler);
                     else if (moved) p.fillRect(rr, movedBg(old));
+                    else if (kind == QLatin1Char('~')) p.fillRect(rr, renameBg());
                     else if (kind != QLatin1Char(' ')) p.fillRect(rr, old ? st.diffOldBg : st.diffNewBg);
                 };
                 side(row.left, 0, leftEnd, true);
@@ -1208,6 +1233,8 @@ void DiffView::paintEvent(QPaintEvent *e) {
                 if (row.right == QLatin1Char('+'))
                     p.fillRect(QRectF(leftEnd, r.top(), mid - leftEnd, r.height()),
                                m_movedNew.contains(n) ? Settings::mix(movedBg(false), movedColor(false), 0.15) : wordBg(false));
+                else if (row.right == QLatin1Char('~'))
+                    p.fillRect(QRectF(leftEnd, r.top(), mid - leftEnd, r.height()), Settings::mix(renameBg(), renameColor(), 0.12));
                 continue;
             }
             const bool moved = (style == OldStyle && m_movedOld.contains(n)) || (style == NewStyle && m_movedNew.contains(n));
@@ -1215,7 +1242,9 @@ void DiffView::paintEvent(QPaintEvent *e) {
                               : style == OldStyle ? st.diffOldBg
                               : style == NewStyle ? st.diffNewBg
                               : style == HunkStyle || style == GapStyle ? hunkBg
-                                                                        : QColor();
+                              : style == RenameStyle ? renameBg()
+                              : style == BannerStyle ? Settings::mix(st.bgColor, renameColor(), Settings::darkTheme() ? 0.16 : 0.1)
+                                                     : QColor();
             if (bg.isValid()) p.fillRect(QRectF(0, r.top(), viewport()->width(), r.height()), bg);
             if (auto md = m_mdRows.constFind(n); md != m_mdRows.cend()) paintMarkdownRow(&p, r, m_mdRowInfo[*md]);
         }
@@ -1266,6 +1295,15 @@ void DiffView::paintEvent(QPaintEvent *e) {
             p.fillRect(QRectF(first.left() - 6, first.top() - 1, last.right() - first.left() + 12, first.height() + 2), hunkBg);
             for (const Button &bt : buttons) paintButton(&p, bt, hunkBg);
         }
+    }
+    if (const auto banner = bannerButton()) {
+        // The renames banner's button, over a patch of its background (long text runs under it).
+        QPainter p(viewport());
+        const QColor bg = Settings::mix(st.bgColor, renameColor(), Settings::darkTheme() ? 0.16 : 0.1);
+        p.fillRect(QRectF(banner->rect.left() - 8, banner->rect.top() - 1, viewport()->width() - banner->rect.left() + 8,
+                          banner->rect.height() + 2),
+                   bg);
+        paintButton(&p, *banner, bg);
     }
     if (!m_moves.isEmpty()) {
         // Moved runs: a bar along the left edge of each end (each run its own, a gap between
@@ -1619,6 +1657,10 @@ bool DiffView::viewportEvent(QEvent *e) {
                 break;
             case ExpandUpButton: tip = tr("Show %1 more lines above this hunk").arg(kExpandStep); break;
             case FunctionButton: tip = tr("Show the whole function this hunk is in, as git diff -W does"); break;
+            case FoldRenamesButton:
+                tip = foldRenames() ? tr("Show the lines where only a rename changed as removed and added lines")
+                                    : tr("Show each line where only a rename changed as one row, the renamed words marked");
+                break;
             case ExpandDownButton: tip = tr("Show %1 more lines below the hunk above").arg(kExpandStep); break;
             case ExpandAllButton: {
                 int hidden = -1;
@@ -1652,6 +1694,17 @@ bool DiffView::viewportEvent(QEvent *e) {
         if (const QString tip = whitespaceErrorAt(he->pos()); !tip.isEmpty()) {
             QToolTip::showText(he->globalPos(), tip, viewport());
             return true;
+        }
+        if (!m_renameRows.isEmpty()) {
+            // A folded rename (side by side, a wrapped one's first row): the line it was.
+            int b = cursorForPosition(he->pos()).blockNumber();
+            for (int up = 0; b >= 0 && up < 64 && !m_renameRows.contains(b) && m_splitRows.value(b).left == QLatin1Char('~'); ++up)
+                --b;
+            if (const auto it = m_renameRows.constFind(b); it != m_renameRows.cend()) {
+                QToolTip::showText(he->globalPos(),
+                                   tr("Only a rename changed this line. It was:\n%1").arg(it.value().trimmed()), viewport());
+                return true;
+            }
         }
         bool old = false;
         if (const int move = moveAt(he->pos(), &old); move >= 0) {
@@ -1706,6 +1759,8 @@ void DiffView::rerenderBody() {
     for (auto it = m_hunkActions.begin(); it != m_hunkActions.end();) it = it.key() >= m_headerEnd ? m_hunkActions.erase(it) : std::next(it);
     m_gapRows.clear();   // all in the body
     m_functionRows.clear();
+    m_renameRows.clear();
+    m_bannerBlock = -1;
     m_splitRows.clear();
     m_movedOld.clear();
     m_movedNew.clear();
@@ -1756,6 +1811,11 @@ void DiffView::appendDiff(const DiffResult &diff) {
         }
     }
     if (!diff.error.isEmpty()) addBodyLine(diff.error, ErrorStyle, {});
+    findRenames(diff);
+    if (!m_renames.isEmpty()) {
+        m_bannerBlock = int(m_meta.size());
+        addBodyLine(bannerText(), BannerStyle, {});
+    }
     for (int fi = 0; fi < diff.files.size(); ++fi) {
         const FileDiff &f = diff.files[fi];
         m_curFile = fi;
@@ -1858,6 +1918,224 @@ double DiffView::changedWords(const QString &oldText, const QString &newText, in
     *oldRanges = o;
     *newRanges = nw;
     return 2.0 * same / total;
+}
+
+QList<QPair<QString, QString>> DiffView::wordSwaps(const QString &oldText, const QString &newText, int offset,
+                                                   QList<WordRange> *oldRanges, QList<WordRange> *newRanges) {
+    if (oldText.size() > 1000 || newText.size() > 1000 || oldText == newText) return {};
+    const QList<WordSeg> segs = DiffEngine::wordDiff(oldText, newText);
+    QList<QPair<QString, QString>> out;
+    QList<WordRange> o, nw;
+    int op = offset, np = offset;
+    for (int i = 0; i < segs.size(); ++i) {
+        const WordSeg &s = segs[i];
+        if (s.kind == WordSeg::Same) {
+            op += int(s.text.size());
+            np += int(s.text.size());
+            continue;
+        }
+        // A word replaced: removed and added next to each other, both identifiers.
+        if (i + 1 >= segs.size() || segs[i + 1].kind == WordSeg::Same) return {};
+        const QString &from = s.kind == WordSeg::Removed ? s.text : segs[i + 1].text;
+        const QString &to = s.kind == WordSeg::Removed ? segs[i + 1].text : s.text;
+        if (!isIdentifier(from) || !isIdentifier(to)) return {};
+        o.append({op, int(from.size()), RenameStyle});
+        nw.append({np, int(to.size()), RenameStyle});
+        op += int(from.size());
+        np += int(to.size());
+        out.append({from, to});
+        ++i;
+    }
+    if (oldRanges) *oldRanges = o;
+    if (newRanges) *newRanges = nw;
+    return out;
+}
+
+// ---- Symbol renames ---------------------------------------------------------------------------
+
+namespace {
+quint64 foldKey(int file, int line) { return (quint64(quint32(file)) << 32) | quint32(line); }
+QFont buttonFont();   // below
+} // namespace
+
+bool DiffView::foldRenames() const { return Settings::instance().foldRenames; }
+
+void DiffView::setFoldRenames(bool on) {
+    if (Settings::instance().foldRenames == on) return;
+    Settings::instance().foldRenames = on;
+    rerenderBody();
+}
+
+void DiffView::findRenames(const DiffResult &diff) {
+    m_renames.clear();
+    m_renameFolds.clear();
+    if (m_mode != ShowDiff || m_wordMode != LineDiff) return;
+    struct Pair {
+        int file, del, add;   // indices in FileDiff::lines
+        QList<QPair<QString, QString>> swaps;
+    };
+    QList<Pair> pairs;
+    QHash<QPair<QString, QString>, int> counts;   // swap -> pairs it is in
+    for (int fi = 0; fi < diff.files.size(); ++fi) {
+        const FileDiff &f = diff.files[fi];
+        // Symbols are code's: a word swapped in text (or a file of no known language) is a change.
+        if (f.numParents > 1 || f.binary || f.submodule >= 0 || !f.title.isEmpty() || (f.markdown && markdownRendered()) ||
+            !Syntax::languageFor(f.path()))
+            continue;
+        QScopedValueRollback file(m_curFile, fi);   // for movedLine()
+        QList<int> dels, adds;   // a run of removed lines and the added ones after them
+        auto flush = [&] {
+            // Moved lines are not renamed ones. A run of as many added lines as removed ones is
+            // paired in order, others as their similar lines are.
+            QStringList olds, news;
+            for (int i : std::as_const(dels)) olds << (movedLine(i) >= 0 ? QString() : f.lines[i].mid(1));
+            for (int i : std::as_const(adds)) news << (movedLine(i) >= 0 ? QString() : f.lines[i].mid(1));
+            QList<QPair<int, int>> paired;
+            if (dels.size() == adds.size())
+                for (int i = 0; i < dels.size(); ++i) paired.append({i, i});
+            else if (!dels.isEmpty() && !adds.isEmpty())
+                paired = pairSimilarLines(olds, news);
+            for (const auto &[i, k] : std::as_const(paired)) {
+                const QList<QPair<QString, QString>> swaps = wordSwaps(olds[i], news[k]);
+                if (swaps.isEmpty()) continue;
+                QSet<QPair<QString, QString>> seen;
+                for (const auto &sw : swaps)
+                    if (!seen.contains(sw)) {
+                        seen.insert(sw);
+                        ++counts[sw];
+                    }
+                pairs.append({fi, dels[i], adds[k], swaps});
+            }
+            dels.clear();
+            adds.clear();
+        };
+        bool inHunks = false;
+        for (int li = 0; li < f.lines.size(); ++li) {
+            const QString &line = f.lines[li];
+            if (line.startsWith(QLatin1String("@@"))) {
+                flush();
+                inHunks = true;
+                continue;
+            }
+            if (!inHunks) continue;
+            const QChar kind = line.isEmpty() ? QLatin1Char(' ') : line[0];
+            if (kind == QLatin1Char('-')) {
+                if (!adds.isEmpty()) flush();
+                dels << li;
+            } else if (kind == QLatin1Char('+')) {
+                adds << li;
+            } else {
+                flush();
+            }
+        }
+        flush();
+    }
+    // The swaps on enough lines; then only the pairs all of whose swaps are among them count, which
+    // may leave some swaps on too few lines.
+    QSet<QPair<QString, QString>> accepted;
+    for (auto it = counts.cbegin(); it != counts.cend(); ++it)
+        if (it.value() >= kMinRenameLines) accepted.insert(it.key());
+    QHash<QPair<QString, QString>, int> folded;
+    for (;;) {
+        folded.clear();
+        for (const Pair &p : std::as_const(pairs)) {
+            bool all = true;
+            for (const auto &sw : p.swaps) all = all && accepted.contains(sw);
+            if (!all) continue;
+            QSet<QPair<QString, QString>> seen;
+            for (const auto &sw : p.swaps)
+                if (!seen.contains(sw)) {
+                    seen.insert(sw);
+                    ++folded[sw];
+                }
+        }
+        QSet<QPair<QString, QString>> next;
+        for (const auto &sw : std::as_const(accepted))
+            if (folded.value(sw) >= kMinRenameLines) next.insert(sw);
+        if (next == accepted) break;
+        accepted = next;
+    }
+    if (accepted.isEmpty()) return;
+    for (const Pair &p : std::as_const(pairs)) {
+        bool all = true;
+        for (const auto &sw : p.swaps) all = all && accepted.contains(sw);
+        if (all) m_renameFolds.insert(foldKey(p.file, p.add), p.del);
+    }
+    for (const auto &sw : std::as_const(accepted)) m_renames.append({sw.first, sw.second, folded.value(sw)});
+    std::sort(m_renames.begin(), m_renames.end(), [](const Rename &a, const Rename &b) {
+        return a.lines != b.lines ? a.lines > b.lines : a.from < b.from;
+    });
+}
+
+QList<QPair<int, int>> DiffView::foldsIn(const QList<int> &dels, const QList<int> &adds) const {
+    QList<QPair<int, int>> out;
+    if (m_renameFolds.isEmpty() || !foldRenames() || dels.isEmpty() || adds.isEmpty()) return out;
+    int from = 0;   // in dels: after the last fold's
+    for (int k = 0; k < adds.size(); ++k) {
+        const auto it = m_renameFolds.constFind(foldKey(m_curFile, adds[k]));
+        if (it == m_renameFolds.cend()) continue;
+        for (int i = from; i < dels.size(); ++i)
+            if (dels[i] == it.value()) {
+                out.append({i, k});
+                from = i + 1;
+                break;
+            }
+    }
+    return out;
+}
+
+void DiffView::addRenameRow(const QString &oldText, const QString &newText, const DiffLineInfo &meta) {
+    QList<WordRange> words;
+    wordSwaps(oldText, newText, 1, nullptr, &words);
+    m_renameRows.insert(int(m_meta.size()), oldText);
+    addBodyLine(QLatin1Char('~') + newText, RenameStyle, meta, words, 1);
+}
+
+QList<QPair<QString, int>> DiffView::renames() const {
+    QList<QPair<QString, int>> out;
+    for (const Rename &r : m_renames) out.append({QStringLiteral("%1 → %2").arg(r.from, r.to), r.lines});
+    return out;
+}
+
+QString DiffView::bannerText() const {
+    QStringList parts;
+    constexpr int kShown = 3;
+    for (int i = 0; i < m_renames.size() && i < kShown; ++i)
+        parts << tr("%1 → %2 on %n lines", nullptr, m_renames[i].lines).arg(m_renames[i].from, m_renames[i].to);
+    if (m_renames.size() > kShown) parts << tr("%n more", nullptr, int(m_renames.size()) - kShown);
+    const QString list = parts.join(QStringLiteral(" · "));
+    return foldRenames() ? tr("Renamed: %1, folded").arg(list) : tr("Renamed: %1").arg(list);
+}
+
+std::optional<DiffView::Button> DiffView::bannerButton() const {
+    if (m_bannerBlock < 0) return std::nullopt;
+    const QTextBlock b = document()->findBlockByNumber(m_bannerBlock);
+    if (!b.isValid() || !b.isVisible()) return std::nullopt;
+    const QRectF r = blockBoundingGeometry(b).translated(contentOffset());
+    if (r.bottom() < 0 || r.top() > viewport()->height()) return std::nullopt;
+    const QString label = foldRenames() ? tr("Show as changes") : tr("Fold renames");
+    const QFontMetricsF fm(buttonFont(), viewport());
+    const double w = fm.horizontalAdvance(label) + 16, h = qMin(r.height() - 2, fm.height() + 6);
+    const double right = viewport()->width() - 10;
+    return Button{QRectF(right - w, r.center().y() - h / 2, w, h), QString(), -1, FoldRenamesButton, label};
+}
+
+QRectF DiffView::foldRenamesButton() const {
+    const auto b = bannerButton();
+    return b ? b->rect : QRectF();
+}
+
+QColor DiffView::renameColor() {
+    // Amber: apart from the removed red, the added green and the moved purple and teal.
+    return Settings::darkTheme() ? QColor(0xe3, 0xb3, 0x41) : QColor(0xa0, 0x62, 0x00);
+}
+
+QColor DiffView::renameBg() {
+    return Settings::mix(Settings::instance().bgColor, renameColor(), Settings::darkTheme() ? 0.1 : 0.07);
+}
+
+QColor DiffView::renameWordBg() {
+    return Settings::mix(Settings::instance().bgColor, renameColor(), Settings::darkTheme() ? 0.3 : 0.24);
 }
 
 QList<DiffView::FileHeader::Chip> DiffView::chipsOf(const FileDiff &f) {
@@ -1973,24 +2251,42 @@ void DiffView::renderSplitFile(const FileDiff &f, const DiffLineInfo &fileMeta) 
     int oldNo = 0, newNo = 0;
     QList<SideLine> dels, adds;
     // A change: similar lines side by side; the lines between them side by side as they come.
-    auto flush = [&] {
+    // Removed lines [d0, d1) and added lines [a0, a1) of a run.
+    auto emitRows = [&](int d0, int d1, int a0, int a1) {
         // Moved lines are not paired with the lines around them.
         QStringList olds, news;
-        for (const SideLine &l : std::as_const(dels)) olds << (movedLine(l.index) >= 0 ? QString() : l.text);
-        for (const SideLine &l : std::as_const(adds)) news << (movedLine(l.index) >= 0 ? QString() : l.text);
+        for (int i = d0; i < d1; ++i) olds << (movedLine(dels[i].index) >= 0 ? QString() : dels[i].text);
+        for (int k = a0; k < a1; ++k) news << (movedLine(adds[k].index) >= 0 ? QString() : adds[k].text);
         QList<QPair<int, int>> pairs = pairSimilarLines(olds, news);
-        pairs.append({int(dels.size()), int(adds.size())});   // the end
-        int di = 0, ai = 0;
-        for (const auto &[i, k] : std::as_const(pairs)) {
+        pairs.append({d1 - d0, a1 - a0});   // the end
+        int di = d0, ai = a0;
+        for (const auto &[pi, pk] : std::as_const(pairs)) {
+            const int i = pi + d0, k = pk + a0;
             while (di < i || ai < k) {
                 addSplitRows(path, di < i ? dels[di] : SideLine(), ai < k ? adds[ai] : SideLine());
                 if (di < i) ++di;
                 if (ai < k) ++ai;
             }
-            if (i < dels.size() && k < adds.size()) addSplitRows(path, dels[i], adds[k]);
+            if (i < d1 && k < a1) addSplitRows(path, dels[i], adds[k]);
             di = i + 1;
             ai = k + 1;
         }
+    };
+    auto flush = [&] {
+        // Folded renames: a row of their own, tinted as one, the lines between them around it.
+        QList<int> delIndex, addIndex;
+        for (const SideLine &l : std::as_const(dels)) delIndex << l.index;
+        for (const SideLine &l : std::as_const(adds)) addIndex << l.index;
+        int di = 0, ai = 0;
+        for (const auto &[i, k] : foldsIn(delIndex, addIndex)) {
+            emitRows(di, i, ai, k);
+            SideLine left = dels[i], right = adds[k];
+            left.kind = right.kind = QLatin1Char('~');
+            addSplitRows(path, left, right);
+            di = i + 1;
+            ai = k + 1;
+        }
+        emitRows(di, int(dels.size()), ai, int(adds.size()));
         dels.clear();
         adds.clear();
     };
@@ -2053,6 +2349,11 @@ void DiffView::addSplitRows(const QString &path, const SideLine &left, const Sid
         lw.clear();
         rw.clear();
     }
+    const bool rename = left.kind == QLatin1Char('~') && right.kind == QLatin1Char('~');
+    if (rename) {
+        wordSwaps(left.text, right.text, 0, &lw, &rw);
+        m_renameRows.insert(int(m_meta.size()), left.text);
+    }
     QList<WordRange> rightErrors;
     if (right.kind == QLatin1Char('+')) addWhitespaceErrors(right.text, 0, 0, &rightErrors);
     auto chunks = [w](const SideLine &l) {
@@ -2074,8 +2375,8 @@ void DiffView::addSplitRows(const QString &path, const SideLine &left, const Sid
                 if (e > s) ranges.append({s - r * w + shift, e - s, kind});
             }
         };
-        clip(lw, 0, OldStyle);
-        clip(rw, w + kSplitMiddle, NewStyle);
+        clip(lw, 0, rename ? RenameStyle : OldStyle);
+        clip(rw, w + kSplitMiddle, rename ? RenameStyle : NewStyle);
         clip(rightErrors, w + kSplitMiddle, ErrorStyle);
         DiffLineInfo meta;
         meta.path = path;
@@ -2144,22 +2445,40 @@ void DiffView::renderFile(const FileDiff &f) {
         int index;   // in f.lines
     };
     QList<RunLine> lineDels, lineAdds;
-    auto flushLines = [&] {
-        QList<QList<WordRange>> delWords(lineDels.size()), addWords(lineAdds.size());
+    // Removed lines [d0, d1) of the run, then added lines [a0, a1).
+    auto emitLines = [&](int d0, int d1, int a0, int a1) {
+        QList<QList<WordRange>> delWords(d1 - d0), addWords(a1 - a0);
         // Moved lines are not paired with the lines around them: they show no changed words.
         QStringList olds, news;
-        for (const RunLine &l : std::as_const(lineDels)) olds << (movedLine(l.index) >= 0 ? QString() : l.text.mid(1));
-        for (const RunLine &l : std::as_const(lineAdds)) news << (movedLine(l.index) >= 0 ? QString() : l.text.mid(1));
+        for (int i = d0; i < d1; ++i) olds << (movedLine(lineDels[i].index) >= 0 ? QString() : lineDels[i].text.mid(1));
+        for (int k = a0; k < a1; ++k) news << (movedLine(lineAdds[k].index) >= 0 ? QString() : lineAdds[k].text.mid(1));
         for (const auto &[i, k] : pairSimilarLines(olds, news))
             changedWords(olds[i], news[k], 1, &delWords[i], &addWords[k]);
-        for (int i = 0; i < lineDels.size(); ++i) {
+        for (int i = d0; i < d1; ++i) {
             noteMoved(lineDels[i].index, int(m_meta.size()));
-            addBodyLine(lineDels[i].text, OldStyle, lineDels[i].meta, delWords[i], 1);
+            addBodyLine(lineDels[i].text, OldStyle, lineDels[i].meta, delWords[i - d0], 1);
         }
-        for (int i = 0; i < lineAdds.size(); ++i) {
-            noteMoved(lineAdds[i].index, int(m_meta.size()));
-            addBodyLine(lineAdds[i].text, NewStyle, lineAdds[i].meta, addWords[i], 1);
+        for (int k = a0; k < a1; ++k) {
+            noteMoved(lineAdds[k].index, int(m_meta.size()));
+            addBodyLine(lineAdds[k].text, NewStyle, lineAdds[k].meta, addWords[k - a0], 1);
         }
+    };
+    auto flushLines = [&] {
+        // Folded renames: one row each where the added line is, the lines between them around it.
+        QList<int> delIndex, addIndex;
+        for (const RunLine &l : std::as_const(lineDels)) delIndex << l.index;
+        for (const RunLine &l : std::as_const(lineAdds)) addIndex << l.index;
+        int di = 0, ai = 0;
+        for (const auto &[i, k] : foldsIn(delIndex, addIndex)) {
+            emitLines(di, i, ai, k);
+            DiffLineInfo meta = lineAdds[k].meta;
+            meta.kind = QLatin1Char(' ');   // both lines'
+            meta.oldLine = lineDels[i].meta.oldLine;
+            addRenameRow(lineDels[i].text.mid(1), lineAdds[k].text.mid(1), meta);
+            di = i + 1;
+            ai = k + 1;
+        }
+        emitLines(di, int(lineDels.size()), ai, int(lineAdds.size()));
         lineDels.clear();
         lineAdds.clear();
     };
@@ -2954,6 +3273,7 @@ DiffLineInfo DiffView::lineInfoAt(const QPoint &pos) const {
     const bool right = pos.x() >= splitRightX() - charWidth() * kSplitMiddle / 2;
     info.kind = right ? split->right : split->left;
     if (info.kind.isNull()) return {};
+    if (info.kind == QLatin1Char('~')) info.kind = right ? QLatin1Char('+') : QLatin1Char('-');   // a folded rename
     if (right && info.kind != QLatin1Char(' ')) info.oldLine = 0;
     if (!right && info.kind != QLatin1Char(' ')) info.newLine = 0;
     return info;
@@ -3619,6 +3939,8 @@ void DiffView::shiftBlocks(int from, int k) {
     shiftRows(m_movedNew, from, k);
     shiftRows(m_mdRows, from, k);
     shiftRows(m_imageBlocks, from, k);
+    shiftRows(m_renameRows, from, k);
+    if (m_bannerBlock >= from) m_bannerBlock += k;
     for (MoveRows &r : m_moveRows)
         for (int *row : {&r.oldFirst, &r.oldLast, &r.newFirst, &r.newLast})
             if (*row >= from) *row += k;
@@ -4169,6 +4491,8 @@ QList<DiffView::Button> DiffView::visibleButtons() const {
         if (auto ha = m_hunkActions.constFind(n); ha != m_hunkActions.cend() && n < m_meta.size())
             out += hunkButtons(r, m_meta[n].path, m_meta[n].hunk, ha.value());
         out += gapButtons(r, n);
+        if (n == m_bannerBlock)
+            if (const auto banner = bannerButton()) out += *banner;
         out += moveLinks(n, r);
         if (auto im = m_imageBlocks.constFind(n); im != m_imageBlocks.cend()) {
             const ImageLayout l = imageLayout(r, m_images[im.value()]);
@@ -4400,6 +4724,8 @@ void DiffView::mouseReleaseEvent(QMouseEvent *e) {
                           b->action == ExpandUpButton ? ExpandUp : b->action == ExpandDownButton ? ExpandDown : ExpandAll);
             } else if (b->action == FunctionButton) {
                 expandFunction(b->path, b->hunk);
+            } else if (b->action == FoldRenamesButton) {
+                setFoldRenames(!foldRenames());
             } else if (b->hunk >= 0) {
                 emit hunkActionRequested(b->path, b->hunk, b->action);
             } else {

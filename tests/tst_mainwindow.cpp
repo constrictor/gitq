@@ -2033,6 +2033,117 @@ private slots:
         w.close();
     }
 
+    void foldRenames() {
+        // What counts as a rename of a line: identifiers swapped one for one, and nothing else.
+        using Swaps = QList<QPair<QString, QString>>;
+        QCOMPARE(DiffView::wordSwaps(QStringLiteral("a = m_foo + 1;"), QStringLiteral("a = m_bar + 1;")),
+                 Swaps({{QStringLiteral("m_foo"), QStringLiteral("m_bar")}}));
+        QCOMPARE(DiffView::wordSwaps(QStringLiteral("f(a, b)"), QStringLiteral("f(c, d)")),
+                 Swaps({{QStringLiteral("a"), QStringLiteral("c")}, {QStringLiteral("b"), QStringLiteral("d")}}));
+        QVERIFY(DiffView::wordSwaps(QStringLiteral("x(1)"), QStringLiteral("x(2)")).isEmpty());   // not words
+        QVERIFY(DiffView::wordSwaps(QStringLiteral("foo.bar"), QStringLiteral("foo.baz()")).isEmpty());
+        QVERIFY(DiffView::wordSwaps(QStringLiteral("a b"), QStringLiteral("a  b")).isEmpty());
+        QVERIFY(DiffView::wordSwaps(QStringLiteral("same"), QStringLiteral("same")).isEmpty());
+
+        // m_count becomes m_total on six lines in two files. On one line something else changes
+        // too, and oldName becomes newName on two lines only: those stay changes. Text isn't code:
+        // the same swap in notes.txt is a change.
+        auto counter = [](const char *count, const char *name, const char *log) {
+            QByteArray t = QByteArray("int Counter::get() const {\n    return ") + count + ";\n}\n\n" +
+                           "void Counter::add(int n) {\n    " + count + " += n;\n    log(\"" + log + "\");\n}\n";
+            for (int i = 9; i <= 28; ++i) t += "// filler " + QByteArray::number(i) + "\n";
+            t += QByteArray("void Counter::reset() {\n    ") + count + " = 0;\n    " + name + "();\n}\n";   // 29-32
+            for (int i = 33; i <= 52; ++i) t += "// filler " + QByteArray::number(i) + "\n";
+            t += QByteArray("void Counter::print() {\n    printf(\"%d\", ") + count + ");\n    " + name + "();\n}\n";
+            return t;
+        };
+        auto users = [](const char *count, const char *one) {
+            return QByteArray("int total(const Counter &c) {\n    return c.") + count + ";\n}\n" +
+                   "int next(const Counter &c) {\n    return c." + count + " + " + one + ";\n}\n" +
+                   "int twice(const Counter &c) {\n    return c." + count + " * 2;\n}\n";
+        };
+        test::TestRepo r;
+        auto notes = [](const char *count) { return QByteArray("a ") + count + "\nb " + count + "\nc " + count + "\n"; };
+        r.commit("Base", {{"a.cpp", counter("m_count", "oldName", "add")}, {"b.cpp", users("m_count", "1")},
+                          {"notes.txt", notes("m_count")}});
+        const QString id = r.commit("Rename m_count", {{"a.cpp", counter("m_total", "newName", "added")},
+                                                        {"b.cpp", users("m_total", "2")}, {"notes.txt", notes("m_total")}});
+        Settings::instance().foldRenames = true;
+        auto restore = qScopeGuard([] { Settings::instance().foldRenames = true; });
+        MainWindow w(r.path(), {});
+        w.resize(1200, 1000);
+        w.show();
+        waitLoaded(&w);
+        selectId(&w, id);
+        auto *view = child<DiffView>(&w, "diffView");
+        auto rows = [&] { return diffText(&w).split(QLatin1Char('\n')); };
+        QTRY_VERIFY(rows().contains(QStringLiteral("~    m_total = 0;")));
+        QCOMPARE(view->renames(), (QList<QPair<QString, int>>{{QStringLiteral("m_count → m_total"), 6}}));
+        QCOMPARE(view->renameRows(), 6);
+        const QStringList folded = {QStringLiteral("~    return m_total;"), QStringLiteral("~    m_total += n;"),
+                                    QStringLiteral("~    m_total = 0;"), QStringLiteral("~    printf(\"%d\", m_total);"),
+                                    QStringLiteral("~    return c.m_total;"), QStringLiteral("~    return c.m_total * 2;")};
+        const QStringList changes = {QStringLiteral("-    log(\"add\");"), QStringLiteral("+    log(\"added\");"),
+                                     QStringLiteral("-    oldName();"), QStringLiteral("+    newName();"),
+                                     QStringLiteral("-    return c.m_count + 1;"), QStringLiteral("+    return c.m_total + 2;")};
+        for (const QString &row : folded) QVERIFY2(rows().contains(row), qPrintable(row));
+        for (const QString &row : changes) QVERIFY2(rows().contains(row), qPrintable(row));
+        QVERIFY(rows().contains(QStringLiteral("-b m_count")) && rows().contains(QStringLiteral("+b m_total")));
+        QVERIFY(!rows().contains(QStringLiteral("-    m_count = 0;")));
+        QVERIFY(!rows().contains(QStringLiteral("+    m_total = 0;")));
+        // In order: the folded line where its added line was, the changes after it.
+        const int fold = int(rows().indexOf(QStringLiteral("~    m_total += n;")));
+        QVERIFY(fold >= 0 && rows().indexOf(QStringLiteral("-    log(\"add\");")) == fold + 1);
+        // The banner names the rename; a folded row has both lines' numbers.
+        QVERIFY(diffText(&w).contains(QStringLiteral("m_count → m_total on 6 lines")));
+        QVERIFY(!view->foldRenamesButton().isNull());
+        QVERIFY(view->scrollToLine(QStringLiteral("a.cpp"), 30, true));
+        const DiffLineInfo info = view->lineInfoAt(view->cursorRect().center());
+        QCOMPARE(info.oldLine, 30);
+        QCOMPARE(info.newLine, 30);
+        shot(&w, QStringLiteral("fold-renames"));
+
+        // The banner's button shows them as changes, and folds them again.
+        view->scrollToTop();
+        QTRY_VERIFY(!view->foldRenamesButton().isNull());
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->foldRenamesButton().center().toPoint());
+        QTRY_COMPARE(view->renameRows(), 0);
+        QVERIFY(!Settings::instance().foldRenames);
+        QVERIFY(rows().contains(QStringLiteral("-    m_count = 0;")) && rows().contains(QStringLiteral("+    m_total = 0;")));
+        QVERIFY(!view->foldRenamesButton().isNull());   // the banner stays, to fold them again
+        QCOMPARE(view->renames().size(), 1);
+        // The ⋯ menu's item, synced with it.
+        auto *item = w.findChild<QAction *>(QStringLiteral("foldRenames"));
+        QVERIFY(item);
+        emit child<QToolButton>(&w, "diffMore")->menu()->aboutToShow();
+        QVERIFY(!item->isChecked());
+        item->setChecked(true);
+        QTRY_COMPARE(view->renameRows(), 6);
+
+        // Side by side: the pairs keep their rows, tinted as renames; the old side is the old line.
+        child<QToolButton>(&w, "viewSplit")->click();
+        auto both = [&] {
+            for (const QString &row : rows())
+                if (row.contains(QStringLiteral("m_count = 0;")) && row.contains(QStringLiteral("m_total = 0;"))) return true;
+            return false;
+        };
+        QTRY_VERIFY(view->sideBySide() && both());
+        QCOMPARE(view->renameRows(), 6);
+        shot(&w, QStringLiteral("fold-renames-split"));
+        child<QToolButton>(&w, "viewUnified")->click();
+        QTRY_VERIFY(!view->sideBySide());
+
+        // Word diffs show the words anyway: no folding, no banner.
+        view->setWordMode(DiffView::ColorWords);
+        view->replaceDiff(DiffResult(view->result()));
+        QCOMPARE(view->renames().size(), 0);
+        QCOMPARE(view->renameRows(), 0);
+        view->setWordMode(DiffView::LineDiff);
+        view->replaceDiff(DiffResult(view->result()));
+        QCOMPARE(view->renameRows(), 6);
+        w.close();
+    }
+
     void expandContextMarkdown() {
         // A Markdown file changed at lines 3 and 30 of 40: 20 unchanged lines between the hunks
         // (one with bold text), 7 after the last one.
