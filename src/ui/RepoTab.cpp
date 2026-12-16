@@ -18,6 +18,7 @@
 #include "ui/RangeDiffWindow.h"
 #include "ui/ReviewWindow.h"
 #include "ui/ReflogWindow.h"
+#include "ui/Segmented.h"
 #include "ui/ViewDialog.h"
 
 #include <QAction>
@@ -326,44 +327,20 @@ void RepoTab::buildUi() {
     mbar->setContentsMargins(2, 2, 2, 0);
     mbar->setSpacing(4);
     // What to show: the diff, or the old or new version of the files (segmented buttons).
-    auto *modeGroup = new QButtonGroup(m_diffPane);
-    auto *modeBox = new QHBoxLayout;
-    modeBox->setSpacing(0);
-    auto modeButton = [&](const QString &text, const QString &tip, const char *name) {
-        auto *b = new QToolButton;
-        b->setText(text);
-        b->setToolTip(tip);
-        b->setObjectName(QLatin1String(name));
-        b->setCheckable(true);
-        modeGroup->addButton(b);
-        modeBox->addWidget(b);
-        return b;
-    };
-    m_modeDiff = modeButton(tr("Diff"), tr("Show the diff"), "modeDiff");
-    m_modeOld = modeButton(tr("Old"), tr("Show the old version of the changed lines"), "modeOld");
-    m_modeNew = modeButton(tr("New"), tr("Show the new version of the changed lines"), "modeNew");
+    auto *modes = new Segmented;
+    m_modeDiff = modes->addButton(tr("Diff"), tr("Show the diff"), "modeDiff");
+    m_modeOld = modes->addButton(tr("Old"), tr("Show the old version of the changed lines"), "modeOld");
+    m_modeNew = modes->addButton(tr("New"), tr("Show the new version of the changed lines"), "modeNew");
     m_modeDiff->setChecked(true);
-    mbar->addLayout(modeBox);
+    mbar->addWidget(modes);
     mbar->addSpacing(6);
 
     // Unified or side-by-side diff.
-    auto *layoutGroup = new QButtonGroup(m_diffPane);
-    auto *layoutBox = new QHBoxLayout;
-    layoutBox->setSpacing(0);
-    auto layoutButton = [&](Glyph g, const QString &tip, const char *name) {
-        auto *b = new QToolButton;
-        b->setIcon(glyphIcon(g));
-        b->setToolTip(tip);
-        b->setObjectName(QLatin1String(name));
-        b->setCheckable(true);
-        layoutGroup->addButton(b);
-        layoutBox->addWidget(b);
-        return b;
-    };
-    m_unified = layoutButton(Glyph::Unified, tr("Unified diff"), "viewUnified");
-    m_split = layoutButton(Glyph::Split, tr("Side by side"), "viewSplit");
+    auto *layouts = new Segmented;
+    m_unified = layouts->addButton(QString(), tr("Unified diff"), "viewUnified", glyphIcon(Glyph::Unified));
+    m_split = layouts->addButton(QString(), tr("Side by side"), "viewSplit", glyphIcon(Glyph::Split));
     (Settings::instance().sideBySide ? m_split : m_unified)->setChecked(true);
-    mbar->addLayout(layoutBox);
+    mbar->addWidget(layouts);
     mbar->addSpacing(6);
 
     m_contextSpin = new QSpinBox;
@@ -389,7 +366,7 @@ void RepoTab::buildUi() {
     auto *wordBtn = new QToolButton;
     wordBtn->setObjectName(QStringLiteral("wordDiffButton"));
     wordBtn->setPopupMode(QToolButton::InstantPopup);
-    wordBtn->setAutoRaise(true);
+    wordBtn->setStyleSheet(chipStyleSheet());   // as the find bar's choices
     wordBtn->setToolTip(tr("Line or word diff"));
     auto *wordMenu = new QMenu(wordBtn);
     wordMenu->addActions(m_wordDiff->actions());
@@ -428,6 +405,8 @@ void RepoTab::buildUi() {
     more->setIcon(glyphIcon(Glyph::More));
     more->setAutoRaise(true);
     more->setPopupMode(QToolButton::InstantPopup);
+    // The glyph says it opens a menu; the style's arrow would sit cramped in its corner.
+    more->setStyleSheet(QStringLiteral("QToolButton::menu-indicator { image: none; width: 0; }"));
     more->setToolTip(tr("More diff options"));
     auto *moreMenu = new QMenu(more);
     QAction *wrap = moreMenu->addAction(tr("Wrap long lines"));
@@ -522,21 +501,12 @@ void RepoTab::buildUi() {
     rbar->setContentsMargins(2, 2, 2, 0);
     rbar->setSpacing(0);
     // The files changed by the commit, or all files of its tree (segmented buttons).
-    auto *fileModes = new QButtonGroup(m_filesPane);
-    auto fileModeButton = [&](const QString &text, const QString &tip, const char *name) {
-        auto *b = new QToolButton;
-        b->setText(text);
-        b->setToolTip(tip);
-        b->setObjectName(QLatin1String(name));
-        b->setCheckable(true);
-        fileModes->addButton(b);
-        rbar->addWidget(b);
-        return b;
-    };
-    m_flatMode = fileModeButton(tr("Flat"), tr("The files the commit changes"), "flatMode");
-    m_groupedMode = fileModeButton(tr("Grouped"), tr("The files the commit changes, by folder"), "groupedMode");
-    m_treeMode = fileModeButton(tr("Tree"), tr("The files the commit changes, in folders"), "treeMode");
-    m_fullTreeMode = fileModeButton(tr("Full tree"), tr("All files of the commit"), "fullTreeMode");
+    auto *fileModes = new Segmented;
+    m_flatMode = fileModes->addButton(tr("Flat"), tr("The files the commit changes"), "flatMode");
+    m_groupedMode = fileModes->addButton(tr("Grouped"), tr("The files the commit changes, by folder"), "groupedMode");
+    m_treeMode = fileModes->addButton(tr("Tree"), tr("The files the commit changes, in folders"), "treeMode");
+    m_fullTreeMode = fileModes->addButton(tr("Full tree"), tr("All files of the commit"), "fullTreeMode");
+    rbar->addWidget(fileModes);
     const int savedMode = Settings::instance().fileListMode;
     (savedMode == 1 ? m_groupedMode : savedMode == 2 ? m_treeMode : m_flatMode)->setChecked(true);
     m_fileModel->setMode(fileListMode());

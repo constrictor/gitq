@@ -75,6 +75,7 @@ add_library(gitq_ui STATIC
   src/ui/Glyphs.h src/ui/Glyphs.cpp
   src/ui/Choice.h
   src/ui/BranchPicker.h src/ui/BranchPicker.cpp
+  src/ui/Segmented.h src/ui/Segmented.cpp
   src/ui/RefPills.h src/ui/RefPills.cpp
   src/ui/Syntax.h src/ui/Syntax.cpp
   src/ui/Markdown.h src/ui/Markdown.cpp
