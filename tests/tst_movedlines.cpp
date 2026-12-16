@@ -76,20 +76,27 @@ QList<int> lineNumbers(const FileDiff &f) {
     return out;
 }
 
+// The lines of the runs that are the same in both places (all of them unless edited).
 Lines ourMoved(const DiffResult &d, const QList<MovedBlock> &blocks) {
     Lines moved;
     for (const MovedBlock &b : blocks) {
         const FileDiff &of = d.files[b.oldFile], &nf = d.files[b.newFile];
         const QList<int> on = lineNumbers(of), nn = lineNumbers(nf);
-        for (int k = 0; k < b.length; ++k) {
-            if (!of.lines[b.oldLine + k].startsWith(QLatin1Char('-')) || !nf.lines[b.newLine + k].startsWith(QLatin1Char('+')))
-                moved << QStringLiteral("not a removed and an added line");
-            moved << QStringLiteral("%1:-%2").arg(of.path()).arg(on[b.oldLine + k]);
-            moved << QStringLiteral("%1:+%2").arg(nf.path()).arg(nn[b.newLine + k]);
+        for (int k = 0; k < b.oldLength; ++k)
+            if (!of.lines[b.oldLine + k].startsWith(QLatin1Char('-'))) moved << QStringLiteral("not a removed line");
+        for (int k = 0; k < b.newLength; ++k)
+            if (!nf.lines[b.newLine + k].startsWith(QLatin1Char('+'))) moved << QStringLiteral("not an added line");
+        for (const auto &[o, n] : b.same) {
+            moved << QStringLiteral("%1:-%2").arg(of.path()).arg(on[b.oldLine + o]);
+            moved << QStringLiteral("%1:+%2").arg(nf.path()).arg(nn[b.newLine + n]);
         }
     }
     return moved;
 }
+
+// The text of the `k`th line of a run's old / new place.
+QString oldText(const DiffResult &d, const MovedBlock &b, int k) { return d.files[b.oldFile].lines[b.oldLine + k].mid(1); }
+QString newText(const DiffResult &d, const MovedBlock &b, int k) { return d.files[b.newFile].lines[b.newLine + k].mid(1); }
 
 const QByteArray kFirst = "int first(void)\n{\n    return compute_something(1, 2, 3);\n}\n";
 const QByteArray kSecond = "int second(void)\n{\n    return other_thing(4, 5);\n}\n";
@@ -118,8 +125,10 @@ private slots:
         QCOMPARE(moves.size(), 1);
         QCOMPARE(d.files[moves[0].oldFile].path(), QStringLiteral("a.c"));
         QCOMPARE(d.files[moves[0].newFile].path(), QStringLiteral("b.c"));
-        QCOMPARE(moves[0].length, 4);
-        QVERIFY(!moves[0].reindented);
+        QCOMPARE(moves[0].newLength, 4);
+        QCOMPARE(moves[0].oldLength, 4);
+        QVERIFY(!moves[0].reindented && !moves[0].edited);
+        QCOMPARE(moves[0].same.size(), 4);
         const Lines ours = ourMoved(d, moves);
         QCOMPARE(ours, gitMoved(r, "HEAD"));
         QVERIFY(ours.contains("a.c:-1") && ours.contains("b.c:+5"));
@@ -133,7 +142,7 @@ private slots:
         DiffResult d;
         const QList<MovedBlock> moves = movesOf(r, "HEAD", &d);
         QVERIFY(!moves.isEmpty());
-        for (const MovedBlock &b : moves) QCOMPARE(b.oldFile, b.newFile);
+        for (const MovedBlock &b : moves) QVERIFY(b.oldFile == b.newFile && !b.edited);
         QCOMPARE(ourMoved(d, moves), gitMoved(r, "HEAD"));
     }
 
@@ -157,8 +166,8 @@ private slots:
         DiffResult d;
         const QList<MovedBlock> moves = movesOf(r, "HEAD", &d);
         QCOMPARE(moves.size(), 1);
-        QCOMPARE(moves[0].length, 2);
-        QVERIFY(moves[0].reindented);
+        QCOMPARE(moves[0].newLength, 2);
+        QVERIFY(moves[0].reindented && !moves[0].edited);
         QCOMPARE(ourMoved(d, moves), gitMoved(r, "HEAD", {"--color-moved-ws=allow-indentation-change"}));
         QVERIFY(gitMoved(r, "HEAD").isEmpty());   // git's default needs the lines exactly the same
     }
@@ -181,8 +190,77 @@ private slots:
         QCOMPARE(moves.size(), 2);
         QCOMPARE(d.files[moves[0].oldFile].path(), QStringLiteral("b.c"));   // in the order of the new place
         QCOMPARE(d.files[moves[1].oldFile].path(), QStringLiteral("a.c"));
-        QCOMPARE(moves[0].newLine + moves[0].length, moves[1].newLine);
+        QCOMPARE(moves[0].newLine + moves[0].newLength, moves[1].newLine);
         QCOMPARE(ourMoved(d, moves), gitMoved(r, "HEAD"));
+    }
+
+    void movedAndEdited() {
+        // A function moved to another file with a line in its middle changed: one run, edited,
+        // whose same lines are the two runs git finds.
+        const QByteArray before = "int compute(int x)\n{\n    int a = prepare_input(x);\n    int b = transform_value(a, 3);\n"
+                                  "    int c = finish_up(b);\n    return combine(a, b, c);\n}\n";
+        QByteArray after = before;
+        after.replace("transform_value(a, 3)", "transform_value(a, 4)");
+        test::TestRepo r;
+        r.commit("a", {{"a.c", "int keep_a;\n" + before}, {"b.c", "int keep_b;\n"}});
+        r.commit("b", {{"a.c", "int keep_a;\n"}, {"b.c", "int keep_b;\n" + after}});
+        DiffResult d;
+        QCOMPARE(movesOf(r, "HEAD", &d).size(), 1);
+        const MovedBlock b = MovedLines::find(d).first();
+        QVERIFY(b.edited && !b.reindented);
+        QCOMPARE(b.oldLength, 7);
+        QCOMPARE(b.newLength, 7);
+        QCOMPARE(b.same, (QList<QPair<int, int>>{{0, 0}, {1, 1}, {2, 2}, {4, 4}, {5, 5}, {6, 6}}));
+        QCOMPARE(ourMoved(d, {b}), gitMoved(r, "HEAD"));
+        // Exact runs only: git's two.
+        QCOMPARE(MovedLines::find(d, 20, true).size(), 2);
+    }
+
+    void editedAtBothEnds() {
+        // Moved, its first line renamed and its last changed: lines similar to each other are
+        // taken in; the line after it, added there too but nothing like it, is not.
+        const QByteArray body = "{\n    int total = count_entries(text, len);\n    report_progress(total);\n";
+        test::TestRepo r;
+        r.commit("a", {{"a.c", "int keep_a;\nstatic int parse_header(const char *text, size_t len)\n" + body +
+                                   "    return total + 1;\n}\nint next_thing(void);\n"},
+                       {"b.c", "int keep_b;\n"}});
+        r.commit("b", {{"a.c", "int keep_a;\n"},
+                       {"b.c", "int keep_b;\nstatic int parse_title(const char *text, size_t len)\n" + body +
+                                   "    return total + 2;\n}\nvoid unrelated_call(int x, int y, int z);\n"}});
+        DiffResult d;
+        const QList<MovedBlock> moves = movesOf(r, "HEAD", &d);
+        QCOMPARE(moves.size(), 1);
+        const MovedBlock &b = moves[0];
+        QVERIFY(b.edited);
+        QCOMPARE(oldText(d, b, 0), QStringLiteral("static int parse_header(const char *text, size_t len)"));
+        QCOMPARE(newText(d, b, 0), QStringLiteral("static int parse_title(const char *text, size_t len)"));
+        QCOMPARE(b.oldLength, 6);   // not "int next_thing(void);"
+        QCOMPARE(b.newLength, 6);
+        QCOMPARE(newText(d, b, 5), QStringLiteral("}"));
+        QCOMPARE(b.same.size(), 4);   // all but the first and the "return"
+    }
+
+    void lineAddedInAMovedRun() {
+        // A line added in the middle as it moved, and a short piece after it: one run.
+        test::TestRepo r;
+        const QByteArray head = "void configure(void)\n{\n    load_settings_from_disk();\n    apply_theme_colors();\n";
+        r.commit("a", {{"a.c", "int keep_a;\n" + head + "    configured = true;\n}\n"}, {"b.c", "int keep_b;\n"}});
+        r.commit("b", {{"a.c", "int keep_a;\n"}, {"b.c", "int keep_b;\n" + head + "    log_it();\n    configured = true;\n}\n"}});
+        DiffResult d;
+        const QList<MovedBlock> moves = movesOf(r, "HEAD", &d);
+        QCOMPARE(moves.size(), 1);
+        QVERIFY(moves[0].edited);
+        QCOMPARE(moves[0].oldLength, 6);
+        QCOMPARE(moves[0].newLength, 7);
+        QCOMPARE(moves[0].same, (QList<QPair<int, int>>{{0, 0}, {1, 1}, {2, 2}, {3, 3}, {4, 5}, {5, 6}}));
+    }
+
+    void similarity() {
+        QCOMPARE(MovedLines::similarity(QStringLiteral("a b"), QStringLiteral("a  b")), 1.0);
+        QVERIFY(MovedLines::similarity(QStringLiteral("return total + 1;"), QStringLiteral("return total + 2;")) > 0.7);
+        QVERIFY(MovedLines::similarity(QStringLiteral("int next_thing(void);"),
+                                       QStringLiteral("void unrelated_call(int x, int y, int z);")) < 0.5);
+        QCOMPARE(MovedLines::similarity(QString(), QString()), 0.0);
     }
 };
 

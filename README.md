@@ -124,7 +124,11 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   other end (*moved to b.c:12 ↓*, *moved from a.c:40 ↑*) that scrolls there and selects the lines.
   A run must hold at least 20 letters and digits, so a stray `}` doesn't count. Lines that only
   changed their indentation are still found moved, but not when they stay in place (code wrapped in
-  a new `if`). Preferences can turn this off.
+  a new `if`). Code that moved and was also edited on the way, which git doesn't find, is one run
+  too: a few lines changed, added or left out between the lines that moved as they were, and lines
+  at either end changed only a little (a function renamed). Its changed lines keep the red and green
+  tint inside the run's bar, its links say *edited*, and a *compare* link after them shows the diff
+  of the two ends in a popup. Preferences can turn this off.
   Symbol renames are folded: when the same word is swapped for another on three changed lines or
   more of code (files of a language the syntax colours know) and that is all that changed on them,
   a banner at the top of the diff names the rename (*Renamed: m_count → m_total on 37 lines,
