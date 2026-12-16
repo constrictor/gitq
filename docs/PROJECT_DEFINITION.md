@@ -140,6 +140,11 @@ A tree view in four modes:
 - Tree mode: the same, with the files under nested folder nodes.
 - Full tree mode: browse the commit's tree in nested folders and view file contents.
 
+In Grouped and Tree mode a folder shows the added / removed line counts of its files together (in
+Tree mode, of every file below it), so a collapsed folder still tells how much changed in it. Binary
+files have no lines to count, and a submodule's files count for the submodule's own folders, not for
+the folder holding the submodule.
+
 Selection: clicking a row or moving to it with the arrow keys shows its file in the diff (a folder:
 its first file in the diff); scrolling the diff selects the file on top, unless the selection
 already holds it (the file, or a folder holding it). Refreshes, redisplays and mode changes keep the

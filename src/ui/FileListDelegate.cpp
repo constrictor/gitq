@@ -77,6 +77,42 @@ double FileListDelegate::paintButton(QPainter *p, const QStyleOptionViewItem &op
     return b.left() - 8;
 }
 
+double FileListDelegate::paintCounts(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &idx,
+                                     const QColor &fg, const QColor &dim, double right) const {
+    const QRect r = opt.rect.adjusted(4, 0, -6, 0);
+    const double cy = r.center().y() + 0.5;
+    const bool selected = opt.state & QStyle::State_Selected;
+    const int added = idx.data(FileListModel::AddedRole).toInt(), removed = idx.data(FileListModel::RemovedRole).toInt();
+    QFont small = opt.font;
+    if (small.pointSizeF() > 0) small.setPointSizeF(small.pointSizeF() * 0.85);
+    const QFontMetricsF sm(small);
+    p->save();
+    if (idx.data(FileListModel::BinaryRole).toBool()) {
+        const QString t = tr("bin");
+        right -= sm.horizontalAdvance(t);
+        p->setFont(small);
+        p->setPen(dim);
+        p->drawText(QRectF(right, r.top(), sm.horizontalAdvance(t) + 1, r.height()), Qt::AlignVCenter, t);
+        right -= 8;
+    } else if (added >= 0 && removed >= 0 && r.width() > 140) {
+        // The bar only when there is room to spare for it.
+        if (r.width() > 260)
+            right = drawChangeBar(p, right, cy, qMax(4.0, QFontMetricsF(opt.font).height() * 0.4), added, removed,
+                                  selected ? fg : QColor()) - 6;
+        p->setFont(small);
+        const QString m = QStringLiteral("−%1").arg(removed), a = QStringLiteral("+%1").arg(added);
+        right -= sm.horizontalAdvance(m);
+        p->setPen(selected ? fg : removedColor());
+        p->drawText(QRectF(right, r.top(), sm.horizontalAdvance(m) + 1, r.height()), Qt::AlignVCenter, m);
+        right -= sm.horizontalAdvance(a) + 4;
+        p->setPen(selected ? fg : addedColor());
+        p->drawText(QRectF(right, r.top(), sm.horizontalAdvance(a) + 1, r.height()), Qt::AlignVCenter, a);
+        right -= 8;
+    }
+    p->restore();
+    return right;
+}
+
 // A collapsed node holding selected rows: it shows them.
 static bool holdsHiddenSelection(const QStyleOptionViewItem &opt, const QModelIndex &idx) {
     const auto *view = qobject_cast<const QTreeView *>(opt.widget);
@@ -124,6 +160,7 @@ void FileListDelegate::paint(QPainter *p, const QStyleOptionViewItem &optIn, con
         drawGlyph(p, Glyph::Folder, QRectF(x, cy - s / 2, s, s), dim);
         x += s + 6;
         right = paintButton(p, opt, idx, fg, bg, right);
+        right = paintCounts(p, opt, idx, fg, dim, right);
         QFont bold = opt.font;
         bold.setBold(true);
         p->setFont(bold);
@@ -178,30 +215,7 @@ void FileListDelegate::paint(QPainter *p, const QStyleOptionViewItem &optIn, con
     right = paintButton(p, opt, idx, fg, bg, right);
 
     // Line counts on the right.
-    const int added = idx.data(FileListModel::AddedRole).toInt(), removed = idx.data(FileListModel::RemovedRole).toInt();
-    QFont small = opt.font;
-    if (small.pointSizeF() > 0) small.setPointSizeF(small.pointSizeF() * 0.85);
-    const QFontMetricsF sm(small);
-    if (idx.data(FileListModel::BinaryRole).toBool()) {
-        const QString t = tr("bin");
-        right -= sm.horizontalAdvance(t);
-        p->setFont(small);
-        p->setPen(dim);
-        p->drawText(QRectF(right, r.top(), sm.horizontalAdvance(t) + 1, r.height()), Qt::AlignVCenter, t);
-        right -= 8;
-    } else if (added >= 0 && removed >= 0 && r.width() > 140) {
-        // The bar only when there is room to spare for it.
-        if (r.width() > 260) right = drawChangeBar(p, right, cy, qMax(4.0, fm.height() * 0.4), added, removed, selected ? fg : QColor()) - 6;
-        p->setFont(small);
-        const QString m = QStringLiteral("−%1").arg(removed), a = QStringLiteral("+%1").arg(added);
-        right -= sm.horizontalAdvance(m);
-        p->setPen(selected ? fg : removedColor());
-        p->drawText(QRectF(right, r.top(), sm.horizontalAdvance(m) + 1, r.height()), Qt::AlignVCenter, m);
-        right -= sm.horizontalAdvance(a) + 4;
-        p->setPen(selected ? fg : addedColor());
-        p->drawText(QRectF(right, r.top(), sm.horizontalAdvance(a) + 1, r.height()), Qt::AlignVCenter, a);
-        right -= 8;
-    }
+    right = paintCounts(p, opt, idx, fg, dim, right);
 
     // The name: grouped, the file name; otherwise the directory dimmed and the file name.
     p->setFont(opt.font);
