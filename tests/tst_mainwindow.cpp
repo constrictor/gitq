@@ -31,6 +31,7 @@
 #include <QTextBlock>
 #include <QComboBox>
 #include <QFileInfo>
+#include <QFrame>
 #include <QHeaderView>
 #include <QHelpEvent>
 #include <QLabel>
@@ -1524,13 +1525,14 @@ private slots:
         selectId(&w, id);
         auto *view = child<DiffView>(&w, "diffView");
         QTRY_COMPARE(view->moves().size(), 1);
-        QCOMPARE(view->moves()[0].length, 4);
+        QCOMPARE(view->moves()[0].newLength, 4);
         shot(&w, QStringLiteral("moved-code"));
 
         // The removed end links to the added one: clicking it selects those lines.
         auto lineFile = [view] { return view->lineInfoAt(view->cursorRect().center()).path; };
         QRectF link = view->moveLink(0, true);
         QVERIFY(!link.isNull());
+        QVERIFY(view->moveCompareLink(0, true).isNull());   // moved as it was: nothing to compare
         QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, link.center().toPoint());
         QVERIFY(view->textCursor().selectedText().contains(QStringLiteral("compute_something")));
         QCOMPARE(lineFile(), QStringLiteral("b.c"));
@@ -1564,6 +1566,71 @@ private slots:
         QTRY_VERIFY(diffText(&w).contains(QStringLiteral("compute_something")));
         QVERIFY(view->moves().isEmpty());
         Settings::instance().markMoved = true;
+        w.close();
+    }
+
+    void movedAndEdited() {
+        // compute() moves from a.c to b.c, a line in its middle changed on the way.
+        const QByteArray before = "int compute(int x)\n{\n    int a = prepare_input(x);\n    int b = transform_value(a, 3);\n"
+                                  "    int c = finish_up(b);\n    return combine(a, b, c);\n}\n";
+        QByteArray after = before;
+        after.replace("transform_value(a, 3)", "transform_value(a, 4)");
+        test::TestRepo r;
+        r.commit("Base", {{"a.c", "int keep_a;\n" + before}, {"b.c", "int keep_b;\n"}});
+        const QString id = r.commit("Move compute() to b.c", {{"a.c", "int keep_a;\n"}, {"b.c", "int keep_b;\n" + after}});
+        Settings::instance().markMoved = true;
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        selectId(&w, id);
+        auto *view = child<DiffView>(&w, "diffView");
+        QTRY_COMPARE(view->moves().size(), 1);
+        QVERIFY(view->moves()[0].edited);
+        QCOMPARE(view->moves()[0].newLength, 7);
+        // Both ends link to each other, with "compare" after the link.
+        for (bool old : {true, false}) {
+            const QRectF link = view->moveLink(0, old), compare = view->moveCompareLink(0, old);
+            QVERIFY(!link.isNull() && !compare.isNull());
+            QVERIFY(compare.left() > link.right());
+        }
+        // The changed line is part of the run: going to the added end selects it too.
+        QVERIFY(view->goToMoveEnd(0, true));
+        QVERIFY(view->textCursor().selectedText().contains(QStringLiteral("transform_value(a, 4)")));
+        QVERIFY(view->textCursor().selectedText().contains(QStringLiteral("combine(a, b, c)")));
+        shot(&w, QStringLiteral("moved-edited"));
+
+        // The diff of the two ends.
+        const DiffResult d = view->moveDiff(0);
+        QCOMPARE(d.files.size(), 1);
+        QCOMPARE(d.files[0].title, QStringLiteral("Moved from a.c:2 to b.c:2"));
+        QCOMPARE(d.files[0].lines, (QStringList{QStringLiteral("@@ -2,7 +2,7 @@"), QStringLiteral(" int compute(int x)"),
+                                                QStringLiteral(" {"), QStringLiteral("     int a = prepare_input(x);"),
+                                                QStringLiteral("-    int b = transform_value(a, 3);"),
+                                                QStringLiteral("+    int b = transform_value(a, 4);"),
+                                                QStringLiteral("     int c = finish_up(b);"),
+                                                QStringLiteral("     return combine(a, b, c);"), QStringLiteral(" }")}));
+        // "compare" shows it in a popup.
+        QRectF compare = view->moveCompareLink(0, false);
+        if (compare.isNull()) {   // scrolled away by goToMoveEnd()
+            QVERIFY(view->goToMoveEnd(0, true));
+            compare = view->moveCompareLink(0, false);
+        }
+        QVERIFY(!compare.isNull());
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, compare.center().toPoint());
+        auto *popup = view->findChild<QFrame *>(QStringLiteral("moveDiff"));
+        QVERIFY(popup);
+        QTRY_VERIFY(popup->isVisible());
+        auto *inner = popup->findChild<DiffView *>(QStringLiteral("moveDiffView"));
+        QVERIFY(inner);
+        const QString text = inner->toPlainText();
+        QVERIFY(text.contains(QStringLiteral("transform_value(a, 3)")));
+        QVERIFY(text.contains(QStringLiteral("transform_value(a, 4)")));
+        QVERIFY(text.contains(QStringLiteral("return combine(a, b, c);")));
+        QVERIFY(inner->moves().isEmpty());
+        shot(popup, QStringLiteral("moved-edited-compare"));
+        QTest::keyClick(popup, Qt::Key_Escape);
+        QTRY_VERIFY(!popup->isVisible());
         w.close();
     }
 

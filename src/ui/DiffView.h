@@ -17,6 +17,7 @@
 #include <functional>
 #include <optional>
 
+class QFrame;
 class QPainter;
 class QSyntaxHighlighter;
 class QTimer;
@@ -82,6 +83,14 @@ public:
     // The link to the other end at the start of a move's `old` (or added) end, in viewport
     // coordinates; null if not shown.
     QRectF moveLink(int move, bool old) const;
+    // A move whose lines changed as they moved (MovedBlock::edited) also has a "compare" link next
+    // to that one, which shows the diff of its two ends in a popup (showMoveDiff()).
+    QRectF moveCompareLink(int move, bool old) const;
+    // The diff of a move's two ends: one file, titled with where it moved, its lines as they were
+    // and as they are (lines only indented differently shown as unchanged).
+    DiffResult moveDiff(int move) const;
+    // Shows moveDiff() in a popup below the link on the `old` (or added) end, or below the view's top.
+    bool showMoveDiff(int move, bool old);
 
     // Changed images (FileDiff::image) are shown above their file's diff: side by side, as an onion
     // skin (the new version over the old one, its opacity set with a slider) or swiped (the old
@@ -374,10 +383,14 @@ private:
     static constexpr int FunctionButton = 0x20000;
     // The renames banner's button.
     static constexpr int FoldRenamesButton = 0x40000;
+    // The "compare" link next to an edited move's MoveToLink / MoveFromLink (Button::hunk: the move).
+    static constexpr int MoveCompareOld = 0x80000;
+    static constexpr int MoveCompareNew = 0x100000;
     static bool alwaysActive(int action) {
         return action == CopyPathButton || action == MoveFromLink || action == MoveToLink || action == ImageModeButton ||
                action == ViewedButton || action == MarkdownModeButton || isExpandButton(action) ||
-               action == FunctionButton || action == FoldRenamesButton;
+               action == FunctionButton || action == FoldRenamesButton || action == MoveCompareOld ||
+               action == MoveCompareNew;
     }
     // Unchanged lines shown between the hunks of a file.
     struct Expansion {
@@ -536,10 +549,12 @@ private:
     QList<Button> visibleButtons() const;
     std::optional<Button> buttonAt(const QPointF &pos) const;
     void paintButton(QPainter *p, const Button &b, const QColor &base) const;
-    // Moved code: while rendering, the move of line `index` of the file rendered (-1: none) and
-    // noting that it is shown on block `block`.
-    int movedLine(int index, bool *old = nullptr) const;
+    // Moved code: while rendering, the move of line `index` of the file rendered (-1: none;
+    // `edited`: a line changed as it moved) and noting that it is shown on block `block`.
+    int movedLine(int index, bool *old = nullptr, bool *edited = nullptr) const;
     void noteMoved(int index, int block);
+    // The move of a block's removed (`old`) or added line, the same or changed as it moved; -1: none.
+    int blockMove(int block, bool old) const;
     // The links at the start of the moved runs on a visible line (`r`: its rectangle).
     QList<Button> moveLinks(int block, const QRectF &r) const;
     QString moveLinkText(int move, bool fromOld) const;
@@ -630,9 +645,16 @@ private:
     bool m_markMoved = true;
     QList<MovedBlock> m_moves;              // of the diff shown
     QList<MoveRows> m_moveRows;             // per move
-    QHash<quint64, QPair<int, bool>> m_movedAt;   // (file index, line index) -> move, removed end
+    struct MovedAt {
+        int move;
+        bool old, edited;   // the removed end; changed as it moved
+    };
+    QHash<quint64, MovedAt> m_movedAt;      // (file index, line index) -> its move
     int m_curFile = -1;                     // while rendering: index of the file in the diff
     QHash<int, int> m_movedOld, m_movedNew; // block number -> move of its removed / added line
+    QHash<int, int> m_editedOld, m_editedNew;   // likewise, of a line changed as it moved
+    QFrame *m_moveDiff = nullptr;           // showMoveDiff()'s popup and its view
+    DiffView *m_moveDiffView = nullptr;
     QHash<int, int> m_mdRows;               // block number -> index into m_mdRowInfo
     QList<MdRow> m_mdRowInfo;
     QList<Picture> m_pictures;              // shown by rendered Markdown

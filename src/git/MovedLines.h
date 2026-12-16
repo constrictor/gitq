@@ -11,8 +11,12 @@ struct MovedBlock {
     // and the index of the run's first line in that file's FileDiff::lines.
     int oldFile = -1, oldLine = -1;
     int newFile = -1, newLine = -1;
-    int length = 0;            // lines (consecutive in both places)
-    bool reindented = false;   // some lines differ in their indentation
+    int oldLength = 0, newLength = 0;   // lines in each place (consecutive; the same unless edited)
+    bool reindented = false;   // some of the same lines differ in their indentation
+    bool edited = false;       // lines changed, added or removed within the run as it moved
+    // The lines that are the same in both places apart from indentation, in order: offsets from
+    // oldLine and newLine. All of them unless edited.
+    QList<QPair<int, int>> same;
 };
 
 namespace MovedLines {
@@ -21,7 +25,14 @@ namespace MovedLines {
 // `minAlnum` letters and digits (git's threshold, so that a lone "}" doesn't count). Lines that
 // only changed their indentation where they are (the removed and added runs of one change) are
 // not moves. Huge diffs (hundreds of thousands of changed lines) are not searched.
-QList<MovedBlock> find(const DiffResult &diff, int minAlnum = 20);
+// Unless `exactOnly`, such a run also takes in the lines around it that were edited as they moved
+// (which git doesn't): up to kMaxGap lines changed, added or removed before more of the same lines,
+// and at either end, lines similar to each other (half of their text the same, a renamed function's
+// first line say). Runs that then meet become one.
+constexpr int kMaxGap = 3;
+QList<MovedBlock> find(const DiffResult &diff, int minAlnum = 20, bool exactOnly = false);
+// How similar two lines are, word by word: 0 nothing in common, 1 the same (apart from spaces).
+double similarity(const QString &a, const QString &b);
 } // namespace MovedLines
 
 } // namespace gitq

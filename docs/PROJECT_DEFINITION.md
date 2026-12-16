@@ -105,7 +105,10 @@ gitq fills the gap with a fast, focused history browser that:
 - Moved code (as `git diff --color-moved=blocks` finds it: runs of at least 20 letters and digits
   removed in one place and added in another, within a file or between files, indentation aside
   unless the lines stay where they were) is shown in colours of its own, each run linking to its
-  other end. Line diffs only; a preference turns it off.
+  other end. Runs that were also edited as they moved are found too: up to three lines changed, added
+  or removed between pieces moved as they were, and similar lines (at least half their text the same)
+  around them. Their changed lines keep the removed / added look, and a link shows the diff of the
+  two ends in a popup. Line diffs only; a preference turns it off.
 - Symbol renames (the same identifier swapped for another on at least three changed lines of
   code, where such swaps are all that changed) are named in a banner, and each such pair of lines is folded
   into one row so that the other changes stand out; the banner and the ⋯ menu unfold them. Line
