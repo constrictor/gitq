@@ -22,8 +22,8 @@ public:
         IsCommentsRole,
         StatusRole,
         IsFolderRole,   // a folder node
-        AddedRole,      // lines added, -1 if unknown
-        RemovedRole,    // lines removed, -1 if unknown
+        AddedRole,      // lines added, -1 if unknown; a folder: its files' together
+        RemovedRole,    // lines removed, -1 if unknown; a folder: its files' together
         BinaryRole,
         NameRole,       // what to show: the path relative to its parent node, or the name
         IsSubmoduleRole,

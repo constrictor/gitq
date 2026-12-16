@@ -1,5 +1,5 @@
-// Paints the file list's rows: a status badge, the name (its directory part dimmed), and the added / removed line counts with a small bar. For
-// local changes, the row under the mouse (a file or a folder) gets a Stage / Unstage button.
+// Paints the file list's rows: a status badge, the name (its directory part dimmed), and the added / removed line counts with a small bar
+// (a folder's are its files' together). For local changes, the row under the mouse (a file or a folder) gets a Stage / Unstage button.
 #pragma once
 
 #include <QStyledItemDelegate>
@@ -42,6 +42,10 @@ private:
     // Paints the row button on the row under the mouse; returns where the content to its left must end.
     double paintButton(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &idx, const QColor &fg,
                        const QColor &bg, double right) const;
+    // Paints the row's added / removed line counts (a file's or a folder's), or "bin", ending at `right`; returns
+    // where the content to their left must end.
+    double paintCounts(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &idx, const QColor &fg,
+                       const QColor &dim, double right) const;
 
     RowAction m_action = NoRowAction;
     bool m_busy = false;

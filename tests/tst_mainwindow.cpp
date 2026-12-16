@@ -292,6 +292,9 @@ private slots:
         QModelIndex src = fm->index(1, 0);
         QVERIFY(src.data(FileListModel::IsFolderRole).toBool());
         QCOMPARE(src.data(FileListModel::NameRole).toString(), QStringLiteral("src/"));
+        // A folder shows its files' line counts together.
+        QCOMPARE(src.data(FileListModel::AddedRole).toInt(), 1);
+        QCOMPARE(src.data(FileListModel::RemovedRole).toInt(), 1);
         QVERIFY(files->isExpanded(src));
         QCOMPARE(fm->rowCount(src), 1);
         QCOMPARE(fm->index(0, 0, src).data(FileListModel::NameRole).toString(), QStringLiteral("main.c"));
@@ -311,6 +314,7 @@ private slots:
         QCOMPARE(fm->rowCount(), 2);   // Comments, src
         src = fm->index(1, 0);
         QCOMPARE(src.data(FileListModel::FolderPathRole).toString(), QStringLiteral("src"));
+        QCOMPARE(src.data(FileListModel::AddedRole).toInt(), 1);
         QVERIFY(files->isExpanded(src));
         QCOMPARE(fm->rowCount(src), 1);
         QCOMPARE(fm->index(0, 0, src).data(FileListModel::PathRole).toString(), QStringLiteral("src/main.c"));
@@ -327,6 +331,7 @@ private slots:
         src = fm->index(0, 0);
         QCOMPARE(src.data(FileListModel::FolderPathRole).toString(), QStringLiteral("src"));
         QCOMPARE(src.data(FileListModel::NameRole).toString(), QStringLiteral("src"));
+        QCOMPARE(src.data(FileListModel::AddedRole).toInt(), -1);   // the full tree has no line counts
         QVERIFY(!files->isExpanded(src));
         files->expand(src);
         QModelIndex idx = fm->index(0, 0, src);
