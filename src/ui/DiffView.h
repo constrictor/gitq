@@ -176,6 +176,17 @@ public:
     // The button doing `how` (Expand) to gap `gap` of the file at `path`, in viewport coordinates;
     // null if not shown.
     QRectF gapButton(const QString &path, int gap, int how) const;
+    // Shows the unchanged lines of the function hunk `hunk` of the file at `path` is in, as git diff
+    // -W does: from the function line its first change is under (and the comment lines right above
+    // it) to the line before the next function line after its last change, blank lines left out.
+    // Function lines are those git's default rule takes for one (starting with a letter, '_' or '$'),
+    // as the hunks' "@@" lines name. False if nothing more is shown.
+    bool expandFunction(const QString &path, int hunk);
+    // The "Whole function" button of hunk `hunk` of `path`, in viewport coordinates; null if not shown.
+    QRectF functionButton(const QString &path, int hunk) const;
+    // The function (or for rendered Markdown, the section) the line at the top of the view is in,
+    // as the sticky header shows it after the path; empty if none.
+    QString stickyFunction() const;
 
     void scrollToFile(const QString &path);
     void scrollToTop();
@@ -298,6 +309,7 @@ private:
             QString text, tip;
         };
         QList<Chip> chips;
+        QString function;   // the sticky header: the function the line under it is in
     };
     static QList<FileHeader::Chip> chipsOf(const FileDiff &f);
     // Adds the lines of a file's diff before its first hunk that are shown: not the paths, nor what
@@ -333,9 +345,12 @@ private:
         return action == ExpandUpButton || action == ExpandDownButton || action == ExpandAllButton;
     }
     // Buttons that act (and show) while a staging operation runs.
+    // The "Whole function" button on a hunk line (Button::hunk: the hunk).
+    static constexpr int FunctionButton = 0x20000;
     static bool alwaysActive(int action) {
         return action == CopyPathButton || action == MoveFromLink || action == MoveToLink || action == ImageModeButton ||
-               action == ViewedButton || action == MarkdownModeButton || isExpandButton(action);
+               action == ViewedButton || action == MarkdownModeButton || isExpandButton(action) ||
+               action == FunctionButton;
     }
     // Unchanged lines shown between the hunks of a file.
     struct Expansion {
@@ -374,7 +389,19 @@ private:
     std::optional<GapRow> renderGap(const FileDiff &f, const QList<Gap> &gaps, int gap, const DiffLineInfo &fileMeta,
                                     const GapLineAdder &addLine = {});
     void addContextLine(const QString &path, const Expansion &e, int oldNo, int newNo);
+    // The buttons of a gap row or of a hunk line: a gap's, the hunk's "Whole function".
     QList<Button> gapButtons(const QRectF &r, int block) const;
+    // While rendering `f`, at its `hunk`th hunk (f.lines[li] its "@@" line): whether the hunk gets
+    // a "Whole function" button (some of its function is hidden, or may be).
+    bool offersWholeFunction(const FileDiff &f, const QList<Gap> &gaps, int hunk, int li) const;
+    // The function the row `block` is in, as functionAt() finds it walking up its file's rows: the
+    // nearest function line on the row's side (the old one for a removed line), else what the
+    // "@@" line above names.
+    QString functionAt(int block) const;
+    // The row just below the sticky header `sticky`.
+    int blockBelow(const QRectF &sticky) const;
+    // Rows were inserted at `from`: the per-row bookkeeping from there on moves down by `k`.
+    void shiftBlocks(int from, int k);
     // A row of rendered Markdown: one line of the file, rendered.
     struct MdRow {
         Markdown::Line line;
@@ -452,6 +479,8 @@ private:
         QString dir, name;       // as shown (elided); both empty when there is no room
         QRectF copy;             // the copy button after the name (null: no room)
         QList<QRectF> chips;     // FileHeader::chips after it (none if there is no room for them all)
+        QRectF function;         // FileHeader::function after them, elided to `functionText` (null: none)
+        QString functionText;
     };
     HeaderLayout headerLayout(const QRectF &r, const FileHeader &h) const;
     // The right end of a header bar: buttons, line counts and change bar or "binary", "submodule".
@@ -580,6 +609,9 @@ private:
     double m_onion = 0.5, m_swipe = 0.5;
     VersionsReader m_versionsReader;
     QHash<QString, Expansion> m_expansions; // by path; kept across renders
+    QHash<int, int> m_functionRows;        // block number of a hunk line with a "Whole function" button -> its hunk
+    mutable int m_functionCacheBlock = -1;  // functionAt(): the last row asked for and its answer; reset
+    mutable QString m_functionCache;        // when the document changes
     QHash<int, GapRow> m_gapRows;           // block number of a gap row or of a hunk line with a gap's buttons
     QHash<QString, int> m_viewed;           // setViewedFiles()
     int m_dragImage = -1;                   // the image whose slider / divider is being dragged

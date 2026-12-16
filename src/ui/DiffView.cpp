@@ -59,6 +59,77 @@ bool parseHunk(const QString &line, int *oldFirst, int *oldCount, int *newFirst,
     return true;
 }
 
+// Whether git's default rule takes `line` (of a file) for a function line, the kind "@@" lines name:
+// one starting with a letter, '_' or '$'.
+bool isFunctionLine(const QString &line) {
+    return !line.isEmpty() && (line[0].isLetter() || line[0] == QLatin1Char('_') || line[0] == QLatin1Char('$'));
+}
+
+// What a hunk's "@@" line names after its ranges: the function line above the hunk.
+QString hunkContext(const QString &line) {
+    int marks = 0;
+    while (marks < line.size() && line[marks] == QLatin1Char('@')) ++marks;
+    if (marks < 2) return {};
+    const int end = int(line.indexOf(QLatin1Char(' ') + QString(marks, QLatin1Char('@')), marks));
+    return end < 0 ? QString() : line.mid(end + 1 + marks).simplified();
+}
+
+// The lines of the old version `old` that git diff -W shows for hunk `hunk` of a diff's `lines`:
+// from `*start` up to before `*end` (1-based). They run from the function line the hunk's first
+// change is under (and the comment lines right above it; the file's start if none) to the line
+// before the next function line after its last change, blank lines left out (the end if none).
+// Also gives the old lines the hunk covers. False if there is no such hunk.
+bool functionBounds(const QStringList &lines, int hunk, const QStringList &old, int *start, int *end, int *oldFirst,
+                    int *oldCount) {
+    int li = -1;
+    for (int i = 0, k = -1; i < lines.size(); ++i)
+        if (lines[i].startsWith(QLatin1String("@@")) && ++k == hunk) {
+            li = i;
+            break;
+        }
+    int newFirst = 0, newCount = 0;
+    if (li < 0 || !parseHunk(lines[li], oldFirst, oldCount, &newFirst, &newCount)) return false;
+    int o = *oldFirst, firstChange = -1, afterLast = -1;
+    bool addsFunction = false;   // an added function line
+    for (int i = li + 1; i < lines.size() && !lines[i].startsWith(QLatin1String("@@")); ++i) {
+        const QString &line = lines[i];
+        if (line.startsWith(QLatin1Char('\\'))) continue;
+        const QChar kind = line.isEmpty() ? QLatin1Char(' ') : line[0];
+        if (kind == QLatin1Char('-') || kind == QLatin1Char('+')) {
+            if (firstChange < 0) firstChange = o;
+            if (kind == QLatin1Char('+') && isFunctionLine(line.mid(1))) addsFunction = true;
+        }
+        if (kind != QLatin1Char('+')) ++o;
+        if (kind == QLatin1Char('-') || kind == QLatin1Char('+')) afterLast = o;
+    }
+    if (firstChange < 0) return false;
+    auto blank = [&](int l) { return old.value(l - 1).trimmed().isEmpty(); };
+    auto function = [&](int l) { return isFunctionLine(old.value(l - 1)); };
+    const int n = int(old.size());
+    // Lines added after the end: no more above if they add a function, as git does.
+    int fs = firstChange > n && addsFunction ? firstChange : qMin(firstChange, n);
+    if (fs <= n) {
+        while (fs >= 1 && !function(fs)) --fs;
+        if (fs < 1) fs = 1;
+        else
+            while (fs > 1 && !blank(fs - 1) && !function(fs - 1)) --fs;
+    }
+    *start = fs;
+    int fe = afterLast;
+    while (fe <= n && !function(fe)) ++fe;
+    if (fe <= n)
+        while (fe > 1 && blank(fe - 1)) --fe;
+    *end = qMax(fe, afterLast);
+    return true;
+}
+
+// `map` (block number -> ...) with the rows from `from` on moved down by `k`.
+template <typename Map> void shiftRows(Map &map, int from, int k) {
+    Map out;
+    for (auto it = map.cbegin(); it != map.cend(); ++it) out.insert(it.key() >= from ? it.key() + k : it.key(), it.value());
+    map = out;
+}
+
 // `s` with its tabs turned into spaces up to the next tab stop.
 QString expandTabs(const QString &s) {
     if (!s.contains(QLatin1Char('\t'))) return s;
@@ -628,6 +699,7 @@ DiffView::DiffView(QWidget *parent) : QPlainTextEdit(parent) {
     document()->setDocumentLayout(new CenteredObjectLayout(document()));
     document()->documentLayout()->registerHandler(kObjectType, new HeaderObjects(this));
     m_highlighter = new DiffHighlighter(this);
+    connect(document(), &QTextDocument::contentsChange, this, [this] { m_functionCacheBlock = -1; });
     m_whitespaceErrors = Settings::instance().whitespaceErrors;
     setVerticalScrollBar(new MarkerScrollBar(this));
     m_gutter = new LineGutter(this);
@@ -670,6 +742,7 @@ void DiffView::clearAll() {
     m_fileStarts.clear();
     m_hunkActions.clear();
     m_gapRows.clear();
+    m_functionRows.clear();
     m_pressedButton.reset();
     m_hoverButton = {};
     m_busyHunkFile.clear();   // its hunks are numbered anew
@@ -892,15 +965,7 @@ void DiffView::showNearby(const NearbyRefs &n, int maxRefs) {
         m_style.insert(at, HeaderStyle);
         m_markLen.insert(at, 0);
     }
-    QHash<int, QList<WordRange>> words;
-    for (auto it = m_wordRanges.cbegin(); it != m_wordRanges.cend(); ++it) words.insert(it.key() + k, it.value());
-    m_wordRanges = words;
-    QMap<int, FileHeader> shifted;
-    for (auto it = m_fileStarts.cbegin(); it != m_fileStarts.cend(); ++it) shifted.insert(it.key() + k, it.value());
-    m_fileStarts = shifted;
-    QHash<int, SplitRow> rows;
-    for (auto it = m_splitRows.cbegin(); it != m_splitRows.cend(); ++it) rows.insert(it.key() + k, it.value());
-    m_splitRows = rows;
+    shiftBlocks(at, k);   // the diff may be shown already
     m_headerEnd += k;
     m_cardEnd += k;
     m_nearbyBlock = -1;
@@ -1186,7 +1251,7 @@ void DiffView::paintEvent(QPaintEvent *e) {
                 if (!hiddenWhileBusy(bt)) paintButton(&p, bt, hunkBg);
         }
     }
-    if (!m_gapRows.isEmpty()) {
+    if (!m_gapRows.isEmpty() || !m_functionRows.isEmpty()) {
         // The buttons showing unchanged lines, on gap rows and hunk lines, over a patch of the
         // line's background (a long hunk line's text runs under them).
         QPainter p(viewport());
@@ -1314,8 +1379,12 @@ QRectF DiffView::stickyHeader(FileHeader *out) const {
         const QTextBlock nb = document()->findBlockByNumber(it.key());
         if (nb.isValid()) y = qMin(0.0, blockBoundingGeometry(nb).translated(offset).top() - hr.height());
     }
-    if (out) *out = cur.value();
-    return QRectF(0, y, viewport()->width(), hr.height());
+    const QRectF sticky(0, y, viewport()->width(), hr.height());
+    if (out) {
+        *out = cur.value();
+        out->function = functionAt(blockBelow(sticky));
+    }
+    return sticky;
 }
 
 DiffView::HeaderLayout DiffView::headerLayout(const QRectF &r, const FileHeader &h) const {
@@ -1333,7 +1402,8 @@ DiffView::HeaderLayout DiffView::headerLayout(const QRectF &r, const FileHeader 
 
     // The path, directory dimmed and file name in bold, then the copy button.
     constexpr double gap = 4;
-    double avail = headerRightParts(nullptr, r, h) - x - gap - s;
+    const double rightParts = headerRightParts(nullptr, r, h);
+    double avail = rightParts - x - gap - s;
     if (avail <= 10) return l;
     QFont bold = font;
     bold.setBold(true);
@@ -1354,6 +1424,13 @@ DiffView::HeaderLayout DiffView::headerLayout(const QRectF &r, const FileHeader 
         if (avail - chipsWidth >= qMin(nw, 80.0)) avail -= chipsWidth;
         else chipWidths.clear();
     }
+    // The function after them (the sticky header's): the room left, at least some of it while the
+    // name keeps some.
+    const QFontMetricsF fnm(this->font(), viewport());
+    if (!h.function.isEmpty() && !h.plainTitle) {
+        const double reserve = qMin(fnm.horizontalAdvance(h.function) + 30, avail * 0.45);
+        if (avail - reserve >= qMin(nw, 80.0)) avail -= reserve;
+    }
     if (nw >= avail) {
         name = bm.elidedText(name, Qt::ElideLeft, avail);
         dir.clear();
@@ -1369,6 +1446,15 @@ DiffView::HeaderLayout DiffView::headerLayout(const QRectF &r, const FileHeader 
     for (double w : std::as_const(chipWidths)) {
         l.chips << QRectF(cx, cy - ch / 2, w, ch);
         cx += w + 5;
+    }
+    if (!h.function.isEmpty() && !h.plainTitle) {
+        const double fx = (l.chips.isEmpty() ? l.copy.right() : l.chips.last().right()) + 8;
+        const double room = rightParts - 12 - fx;
+        const double sep = fm.horizontalAdvance(QStringLiteral("›")) + 8;   // "›" before it
+        if (room - sep >= 40) {
+            l.function = QRectF(fx, r.top(), room, r.height());
+            l.functionText = fnm.elidedText(h.function, Qt::ElideRight, room - sep);
+        }
     }
     return l;
 }
@@ -1448,6 +1534,16 @@ void DiffView::paintFileHeader(QPainter *p, const QRectF &r, const FileHeader &h
             p->setPen(Settings::mix(fg, bg, 0.15));
             p->drawText(c, Qt::AlignCenter, h.chips[i].text);
         }
+        if (!l.function.isNull()) {   // "› function"
+            const QString sep = QStringLiteral("›");
+            p->setFont(st.uiFont);
+            p->setPen(Settings::mix(fg, bg, 0.55));
+            const double sw = QFontMetricsF(st.uiFont, viewport()).horizontalAdvance(sep) + 8;
+            p->drawText(QRectF(l.function.left(), r.top(), sw, r.height()), Qt::AlignVCenter, sep);
+            p->setFont(this->font());
+            p->setPen(Settings::mix(fg, bg, 0.2));
+            p->drawText(l.function.adjusted(sw, 0, 0, 0), Qt::AlignVCenter, l.functionText);
+        }
     }
     p->restore();
 }
@@ -1522,6 +1618,7 @@ bool DiffView::viewportEvent(QEvent *e) {
                                    : tr("Show the Markdown source");
                 break;
             case ExpandUpButton: tip = tr("Show %1 more lines above this hunk").arg(kExpandStep); break;
+            case FunctionButton: tip = tr("Show the whole function this hunk is in, as git diff -W does"); break;
             case ExpandDownButton: tip = tr("Show %1 more lines below the hunk above").arg(kExpandStep); break;
             case ExpandAllButton: {
                 int hidden = -1;
@@ -1608,6 +1705,7 @@ void DiffView::rerenderBody() {
     m_fileStarts.erase(m_fileStarts.lowerBound(m_headerEnd), m_fileStarts.end());
     for (auto it = m_hunkActions.begin(); it != m_hunkActions.end();) it = it.key() >= m_headerEnd ? m_hunkActions.erase(it) : std::next(it);
     m_gapRows.clear();   // all in the body
+    m_functionRows.clear();
     m_splitRows.clear();
     m_movedOld.clear();
     m_movedNew.clear();
@@ -1828,6 +1926,7 @@ QString DiffView::chipTipAt(const QPointF &pos) const {
         const HeaderLayout l = headerLayout(bar, h);
         for (int i = 0; i < l.chips.size() && i < h.chips.size(); ++i)
             if (l.chips[i].contains(pos)) return h.chips[i].tip;
+        if (l.function.contains(pos)) return h.function;
         return QString();
     };
     FileHeader sh;
@@ -1919,6 +2018,7 @@ void DiffView::renderSplitFile(const FileDiff &f, const DiffLineInfo &fileMeta) 
             const auto onHunk = renderGap(f, gaps, m_curHunk, fileMeta);
             addBodyLine(line, HunkStyle, fileMeta);
             if (onHunk) m_gapRows.insert(int(m_meta.size()) - 1, *onHunk);
+            if (offersWholeFunction(f, gaps, m_curHunk, li)) m_functionRows.insert(int(m_meta.size()) - 1, m_curHunk);
             continue;
         }
         if (line.startsWith(QLatin1Char('\\'))) {
@@ -2099,6 +2199,7 @@ void DiffView::renderFile(const FileDiff &f) {
             const auto onHunk = renderGap(f, gaps, m_curHunk, fileMeta);
             addBodyLine(line, HunkStyle, fileMeta);
             if (onHunk) m_gapRows.insert(int(m_meta.size()) - 1, *onHunk);
+            if (offersWholeFunction(f, gaps, m_curHunk, li)) m_functionRows.insert(int(m_meta.size()) - 1, m_curHunk);
             continue;
         }
         if (line.startsWith(QLatin1Char('\\'))) {
@@ -3304,22 +3405,31 @@ void DiffView::collapseExpanded(const QString &path) {
 
 QList<DiffView::Button> DiffView::gapButtons(const QRectF &r, int block) const {
     QList<Button> out;
+    if (block >= m_meta.size()) return out;
     const auto it = m_gapRows.constFind(block);
-    if (it == m_gapRows.cend() || block >= m_meta.size()) return out;
-    const GapRow &g = *it;
-    QList<QPair<int, QString>> buttons;   // left to right
-    if (g.hidden > 0 && g.hidden <= kExpandStep) {
-        buttons.append({ExpandAllButton, g.hidden == 1 ? tr("Show 1 line") : tr("Show %1 lines").arg(g.hidden)});
-    } else {
-        if (g.down) buttons.append({ExpandDownButton, QStringLiteral("↓ ") + tr("%1 lines").arg(kExpandStep)});
-        if (g.up) buttons.append({ExpandUpButton, QStringLiteral("↑ ") + tr("%1 lines").arg(kExpandStep)});
-        buttons.append({ExpandAllButton, g.hidden < 0 ? tr("Show all") : tr("Show all %1").arg(g.hidden)});
+    const auto fn = m_functionRows.constFind(block);
+    if (it == m_gapRows.cend() && fn == m_functionRows.cend()) return out;
+    struct Item {
+        int action, hunk;   // Button::hunk: the gap, or the hunk for FunctionButton
+        QString text;
+    };
+    QList<Item> buttons;   // left to right
+    if (it != m_gapRows.cend()) {
+        const GapRow &g = *it;
+        if (g.hidden > 0 && g.hidden <= kExpandStep) {
+            buttons.append({ExpandAllButton, g.gap, g.hidden == 1 ? tr("Show 1 line") : tr("Show %1 lines").arg(g.hidden)});
+        } else {
+            if (g.down) buttons.append({ExpandDownButton, g.gap, QStringLiteral("↓ ") + tr("%1 lines").arg(kExpandStep)});
+            if (g.up) buttons.append({ExpandUpButton, g.gap, QStringLiteral("↑ ") + tr("%1 lines").arg(kExpandStep)});
+            buttons.append({ExpandAllButton, g.gap, g.hidden < 0 ? tr("Show all") : tr("Show all %1").arg(g.hidden)});
+        }
     }
+    if (fn != m_functionRows.cend()) buttons.append({FunctionButton, fn.value(), tr("Whole function")});
     const QFontMetricsF fm(buttonFont(), viewport());
     double total = 0;
     QList<double> widths;
-    for (const auto &b : std::as_const(buttons)) {
-        widths << fm.horizontalAdvance(b.second) + 16;
+    for (const Item &b : std::as_const(buttons)) {
+        widths << fm.horizontalAdvance(b.text) + 16;
         total += widths.last() + 6;
     }
     total -= 6;
@@ -3344,7 +3454,8 @@ QList<DiffView::Button> DiffView::gapButtons(const QRectF &r, int block) const {
     }
     const double h = qMin(lineH - 2, fm.height() + 4);
     for (int i = 0; i < buttons.size(); ++i) {
-        out.append({QRectF(x, cy - h / 2, widths[i], h), m_meta[block].path, g.gap, buttons[i].first, buttons[i].second});
+        out.append({QRectF(x, cy - h / 2, widths[i], h), m_meta[block].path, buttons[i].hunk, buttons[i].action,
+                    buttons[i].text});
         x += widths[i] + 6;
     }
     return out;
@@ -3355,6 +3466,163 @@ QRectF DiffView::gapButton(const QString &path, int gap, int how) const {
     for (const Button &b : visibleButtons())
         if (b.action == action && b.hunk == gap && b.path == path) return b.rect;
     return {};
+}
+
+// ---- The function a line is in ------------------------------------------------------------------
+
+bool DiffView::offersWholeFunction(const FileDiff &f, const QList<Gap> &gaps, int hunk, int li) const {
+    if (hunk < 0 || hunk + 1 >= gaps.size()) return false;
+    const Expansion *e = expansionFor(f);
+    if (!e || !e->loaded) {
+        // Not read yet: if lines next to the hunk are hidden and it is in a function (or has one).
+        if (gaps[hunk].size == 0 && gaps[hunk + 1].size == 0) return false;
+        if (!hunkContext(f.lines[li]).isEmpty()) return true;
+        for (int i = li + 1; i < f.lines.size() && !f.lines[i].startsWith(QLatin1String("@@")); ++i)
+            if (!f.lines[i].startsWith(QLatin1Char('\\')) && isFunctionLine(f.lines[i].mid(1))) return true;
+        return false;
+    }
+    int start, end, oldFirst, oldCount;
+    if (!functionBounds(f.lines, hunk, e->oldLines, &start, &end, &oldFirst, &oldCount)) return false;
+    // Whether lines [from, to) of gap `g` (0-based in it) are partly hidden.
+    auto hidden = [&](int g, int from, int to) {
+        const int size = gaps[g].size;
+        if (size <= 0 || from >= to) return false;
+        const QPair<int, int> shown = e->shown.value(g);
+        const int top = qMin(shown.first, size);
+        const int bottom = g == gaps.size() - 1 ? 0 : qMin(shown.second, size - top);
+        return qMax(from, top) < qMin(to, size - bottom);
+    };
+    const int above = qBound(0, oldFirst - start, qMax(0, gaps[hunk].size));
+    const int below = qBound(0, end - (oldFirst + oldCount), qMax(0, gaps[hunk + 1].size));
+    return hidden(hunk, gaps[hunk].size - above, gaps[hunk].size) || hidden(hunk + 1, 0, below);
+}
+
+bool DiffView::expandFunction(const QString &path, int hunk) {
+    const FileDiff *f = shownFile(path);
+    if (!f) return false;
+    Expansion *e = loadedExpansion(*f);
+    if (!e) return false;
+    const QList<Gap> gaps = gapsOf(*f, e);
+    int start, end, oldFirst, oldCount;
+    if (hunk < 0 || hunk + 1 >= gaps.size() || !functionBounds(f->lines, hunk, e->oldLines, &start, &end, &oldFirst, &oldCount))
+        return false;
+    bool more = false;
+    // At least `n` lines shown at the bottom (above the hunk) / top (below it) of gap `g`.
+    auto show = [&](int g, bool bottom, int n) {
+        n = qMin(n, gaps[g].size);
+        if (n <= 0) return;
+        QPair<int, int> &shown = e->shown[g];
+        int &v = bottom ? shown.second : shown.first;
+        if (shown.first + shown.second >= gaps[g].size || v >= n) return;
+        v = n;
+        more = true;
+    };
+    show(hunk, true, oldFirst - start);
+    show(hunk + 1, false, end - (oldFirst + oldCount));
+    if (!more) {
+        emit statusMessage(tr("The whole function is shown"), 3000);
+        rerenderBody();   // the button goes
+        return false;
+    }
+    rerenderBody();
+    return true;
+}
+
+QRectF DiffView::functionButton(const QString &path, int hunk) const {
+    for (const Button &b : visibleButtons())
+        if (b.action == FunctionButton && b.hunk == hunk && b.path == path) return b.rect;
+    return {};
+}
+
+int DiffView::blockBelow(const QRectF &sticky) const {
+    const QPointF offset = contentOffset();
+    QTextBlock b = firstVisibleBlock();
+    while (b.isValid() && b.next().isValid() && blockBoundingGeometry(b).translated(offset).bottom() <= sticky.bottom() + 1)
+        b = b.next();
+    return b.isValid() ? b.blockNumber() : -1;
+}
+
+QString DiffView::stickyFunction() const {
+    FileHeader h;
+    return stickyHeader(&h).isNull() ? QString() : h.function;
+}
+
+QString DiffView::functionAt(int block) const {
+    if (block < 0 || block >= m_meta.size()) return {};
+    if (block == m_functionCacheBlock) return m_functionCache;
+    const auto fs = m_fileStarts.upperBound(block);
+    const int fileStart = fs == m_fileStarts.cbegin() ? -1 : std::prev(fs).key();
+    // The side of the row: the old one for a removed line or the Old version.
+    bool old = m_mode == ShowOld;
+    if (const auto split = m_splitRows.constFind(block); split != m_splitRows.cend())
+        old = split->right.isNull() && !split->left.isNull();
+    else if (const auto md = m_mdRows.constFind(block); md != m_mdRows.cend())
+        old = m_mdRowInfo[md.value()].old;
+    else
+        old = old || m_meta[block].kind == QLatin1Char('-');
+    QString found;
+    QTextBlock b = document()->findBlockByNumber(block);
+    for (int n = block, steps = 0; b.isValid() && n > fileStart && steps < 20000; b = b.previous(), --n, ++steps) {
+        const quint8 style = m_style.value(n);
+        if (style == HunkStyle) {
+            const QString text = b.text();
+            if (text.startsWith(QLatin1String("@@ -")) || text.startsWith(QLatin1String("@@@"))) {
+                found = hunkContext(text);
+            } else {   // rendered Markdown: "@@ heading  ·  lines a–b"
+                const int dot = int(text.lastIndexOf(QStringLiteral("  ·  ")));
+                if (dot > 3) found = text.mid(3, dot - 3).simplified();
+            }
+            break;
+        }
+        if (const auto md = m_mdRows.constFind(n); md != m_mdRows.cend()) {
+            const MdRow &row = m_mdRowInfo[md.value()];
+            if (row.line.block != Markdown::Block::Heading || (row.old != old && m_meta[n].kind != QLatin1Char(' ')))
+                continue;
+            QString t = row.line.text.mid(row.line.prefix);
+            t.remove(QChar::ObjectReplacementCharacter);
+            found = t.simplified();
+            if (!found.isEmpty()) break;
+            continue;
+        }
+        QString text;
+        if (const auto split = m_splitRows.constFind(n); split != m_splitRows.cend()) {
+            // The first row of the line on the side wanted (a long one goes on below).
+            if (old ? split->left.isNull() || m_meta[n].oldLine <= 0 : split->right.isNull() || m_meta[n].newLine <= 0)
+                continue;
+            const QString row = b.text();
+            text = old ? row.left(m_splitWidth) : row.mid(m_splitWidth + kSplitMiddle);
+        } else if (style == PlainStyle || style == OldStyle || style == NewStyle) {
+            const QChar kind = m_meta[n].kind;
+            if (kind.isNull() || (old && kind == QLatin1Char('+')) || (!old && kind == QLatin1Char('-'))) continue;
+            text = b.text().mid(m_markLen.value(n));
+        } else {
+            continue;
+        }
+        if (isFunctionLine(text)) {
+            found = text.simplified();
+            break;
+        }
+    }
+    m_functionCacheBlock = block;
+    m_functionCache = found;
+    return found;
+}
+
+void DiffView::shiftBlocks(int from, int k) {
+    shiftRows(m_wordRanges, from, k);
+    shiftRows(m_fileStarts, from, k);
+    shiftRows(m_splitRows, from, k);
+    shiftRows(m_hunkActions, from, k);
+    shiftRows(m_gapRows, from, k);
+    shiftRows(m_functionRows, from, k);
+    shiftRows(m_movedOld, from, k);
+    shiftRows(m_movedNew, from, k);
+    shiftRows(m_mdRows, from, k);
+    shiftRows(m_imageBlocks, from, k);
+    for (MoveRows &r : m_moveRows)
+        for (int *row : {&r.oldFirst, &r.oldLast, &r.newFirst, &r.newLast})
+            if (*row >= from) *row += k;
+    m_functionCacheBlock = -1;
 }
 
 // ---- Moved code -------------------------------------------------------------------------------
@@ -4130,6 +4398,8 @@ void DiffView::mouseReleaseEvent(QMouseEvent *e) {
             } else if (isExpandButton(b->action)) {
                 expandGap(b->path, b->hunk,
                           b->action == ExpandUpButton ? ExpandUp : b->action == ExpandDownButton ? ExpandDown : ExpandAll);
+            } else if (b->action == FunctionButton) {
+                expandFunction(b->path, b->hunk);
             } else if (b->hunk >= 0) {
                 emit hunkActionRequested(b->path, b->hunk, b->action);
             } else {

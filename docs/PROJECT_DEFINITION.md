@@ -99,8 +99,9 @@ gitq fills the gap with a fast, focused history browser that:
   staging works with all of them. White space errors on added lines (`git diff --check`) are marked.
 - Unchanged lines left out of a two-way diff (before the first hunk, between hunks, after the last
   one) can be shown where they are, 20 at a time from either side or all at once; a file's whole
-  text from the diff menu. They are read from the file's two versions when first wanted and shown
-  for reading only: hunks and hunk staging stay as git made them.
+  text from the diff menu, or a hunk's whole function (as `git diff -W` extends a hunk). They are
+  read from the file's two versions when first wanted and shown for reading only: hunks and hunk
+  staging stay as git made them.
 - Moved code (as `git diff --color-moved=blocks` finds it: runs of at least 20 letters and digits
   removed in one place and added in another, within a file or between files, indentation aside
   unless the lines stay where they were) is shown in colours of its own, each run linking to its
@@ -115,7 +116,9 @@ gitq fills the gap with a fast, focused history browser that:
   from the repository at each side's version. A Source | Rendered switch on the header bar applies
   to all Markdown files and is remembered. Also in Full tree mode and the review window.
 - Each file's diff starts with a header bar (status, path, line counts); the bar of the file being
-  read sticks to the top, and a button after the path copies it to the clipboard. Mode changes and
+  read sticks to the top, naming the function (git's default function lines, as `@@` lines name
+  them; Markdown headings when rendered) the line under it is in, and a button after the path
+  copies it to the clipboard. Mode changes and
   rename similarity are chips on the bar (`+x`, `renamed 92%`) instead of raw extended header lines.
 - Search within the diff.
 - Double-clicking a word marks it everywhere in the diff (whole words), with marks in the scroll bar.

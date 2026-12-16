@@ -1889,6 +1889,150 @@ private slots:
         w.close();
     }
 
+    void enclosingFunction() {
+        // Four functions; a commit changes a line in the middle of add() and of mul(), the line
+        // right after main()'s "{" (main()'s function line is in that hunk), and two in pad().
+        auto source = [](const QByteArray &mainLine) {
+            QByteArray t = "#include <stdio.h>\n\n/* Adds. */\nint add(int a, int b)\n{\n    int s = a + b;\n";   // 1-6
+            for (int i = 7; i <= 36; ++i) t += "    s += " + QByteArray::number(i) + ";\n";
+            t += "    return s;\n}\n\n";                                                                 // 37-39
+            t += "int mul(int a, int b)\n{\n    int p = a * b;\n";                                    // 40-42
+            for (int i = 43; i <= 72; ++i) t += "    p *= " + QByteArray::number(i) + ";\n";
+            t += "    return p;\n}\n\n";                                                                 // 73-75
+            t += "int main(void)\n{\n" + mainLine + "    return add(1, 2) + mul(3, 4);\n}\n";          // 76-80
+            t += "\nint pad(void)\n{\n";                                                               // 81-83
+            for (int i = 84; i <= 143; ++i) t += "    step(" + QByteArray::number(i) + ");\n";
+            t += "    return 0;\n}\n";                                                                 // 144-145
+            return t;
+        };
+        test::TestRepo r;
+        r.commit("Base", {{"src.c", source("    puts(\"hi\");\n")}});
+        QByteArray changed = source("    puts(\"hello\");\n");
+        changed.replace("    s += 20;\n", "    s -= 20;\n");
+        changed.replace("    p *= 60;\n", "    p /= 60;\n");
+        changed.replace("    step(100);\n", "    step(-100);\n");
+        changed.replace("    step(130);\n", "    step(-130);\n");
+        const QString id = r.commit("Change three functions", {{"src.c", changed}});
+        const QString f = QStringLiteral("src.c");
+        MainWindow w(r.path(), {});
+        w.resize(1200, 520);
+        w.show();
+        waitLoaded(&w);
+        selectId(&w, id);
+        auto *view = child<DiffView>(&w, "diffView");
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("+    s -= 20;")));
+        QCOMPARE(view->hunkCount(f), 5);
+        auto rowOf = [&](const QString &text) {
+            for (QTextBlock b = view->document()->begin(); b.isValid(); b = b.next())
+                if (b.text() == text || (text.startsWith(QLatin1String("@@")) && b.text().startsWith(text))) return b.blockNumber();
+            return -1;
+        };
+        // The row with `text` just below the sticky header (give or take one): the function then shown.
+        auto functionAbove = [&](const QString &text) {
+            const int row = rowOf(text);
+            if (row < 1) return QStringLiteral("<no row %1>").arg(text);
+            int line = 0;
+            for (QTextBlock b = view->document()->begin(); b.isValid() && b.blockNumber() < row - 1; b = b.next())
+                line += b.lineCount();
+            view->verticalScrollBar()->setValue(line);
+            if (view->verticalScrollBar()->value() != line) return QStringLiteral("<can't scroll to %1>").arg(text);
+            return view->stickyFunction();
+        };
+        // In a hunk: what its "@@" line names, or a function line above in the hunk on the row's side.
+        QCOMPARE(functionAbove(QStringLiteral("+    s -= 20;")), QStringLiteral("int add(int a, int b)"));
+        QCOMPARE(functionAbove(QStringLiteral("+    p /= 60;")), QStringLiteral("int mul(int a, int b)"));
+        QCOMPARE(functionAbove(QStringLiteral("@@ -75,7 +75,7 @@")), QStringLiteral("int mul(int a, int b)"));
+        QCOMPARE(functionAbove(QStringLiteral("-    puts(\"hi\");")), QStringLiteral("int main(void)"));
+        QCOMPARE(functionAbove(QStringLiteral("+    puts(\"hello\");")), QStringLiteral("int main(void)"));
+        QCOMPARE(functionAbove(QStringLiteral("+    step(-100);")), QStringLiteral("int pad(void)"));
+        shot(&w, QStringLiteral("sticky-function"));
+        view->scrollToTop();
+        QVERIFY(view->stickyFunction().isEmpty());   // no sticky header
+
+        // "Whole function": add() from its comment to its "}", not the blank line after it.
+        auto shown = [&](const QString &text) { return rowOf(QLatin1Char(' ') + text) >= 0; };
+        auto click = [&](int hunk) {
+            QVERIFY(view->scrollToHunk(f, hunk, 2));
+            QTRY_VERIFY(!view->functionButton(f, hunk).isNull());
+            QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->functionButton(f, hunk).center().toPoint());
+        };
+        for (int h : {0, 1, 2}) QVERIFY(view->scrollToHunk(f, h, 2) && !view->functionButton(f, h).isNull());
+        QVERIFY(!shown(QStringLiteral("/* Adds. */")));
+        click(0);
+        QTRY_VERIFY(shown(QStringLiteral("/* Adds. */")));
+        for (const char *line : {"int add(int a, int b)", "{", "    s += 7;", "    s += 36;", "    return s;", "}"})
+            QVERIFY2(shown(QLatin1String(line)), line);
+        QVERIFY(!shown(QStringLiteral("#include <stdio.h>")));
+        QVERIFY(!shown(QStringLiteral("int mul(int a, int b)")));
+        QVERIFY(!shown(QStringLiteral("    p *= 43;")));
+        QVERIFY(view->scrollToHunk(f, 0, 2));
+        QTRY_VERIFY(view->functionButton(f, 0).isNull());   // all of it shown
+        QCOMPARE(view->hunkCount(f), 5);
+        // Read now: main() is all in its hunk, no button; mul() isn't.
+        QVERIFY(view->scrollToHunk(f, 2, 2));
+        QVERIFY(view->functionButton(f, 2).isNull());
+        click(1);
+        QTRY_VERIFY(shown(QStringLiteral("int mul(int a, int b)")));
+        QVERIFY(shown(QStringLiteral("    p *= 43;")) && shown(QStringLiteral("    p *= 72;")));
+        // Between the functions only the blank line is left out.
+        QVERIFY(view->scrollToLine(f, 40, true));
+        QTRY_VERIFY(!view->gapButton(f, 1, DiffView::ExpandAll).isNull());
+        QVERIFY(view->scrollToHunk(f, 1, 2));
+        QCOMPARE(view->functionButton(f, 1), QRectF());
+        QVERIFY(!view->expandFunction(f, 1));
+        // A function line shown above a hunk is what the sticky header names.
+        QCOMPARE(functionAbove(QStringLiteral("     p *= 50;")), QStringLiteral("int mul(int a, int b)"));
+        QCOMPARE(functionAbove(QStringLiteral("     s += 30;")), QStringLiteral("int add(int a, int b)"));
+        shot(&w, QStringLiteral("whole-function"));
+
+        // Side by side: the same, the old side for a removed line.
+        child<QToolButton>(&w, "viewSplit")->click();
+        QTRY_VERIFY(view->sideBySide());
+        auto splitRowOf = [&](const QString &text) {
+            for (QTextBlock b = view->document()->begin(); b.isValid(); b = b.next())
+                if (b.text().contains(text)) return b.blockNumber();
+            return -1;
+        };
+        QTRY_VERIFY(splitRowOf(QStringLiteral("puts(\"hello\");")) >= 0);
+        {
+            const int row = splitRowOf(QStringLiteral("puts(\"hello\");"));
+            int line = 0;
+            for (QTextBlock b = view->document()->begin(); b.isValid() && b.blockNumber() < row - 1; b = b.next())
+                line += b.lineCount();
+            view->verticalScrollBar()->setValue(line);
+            QCOMPARE(view->stickyFunction(), QStringLiteral("int main(void)"));
+        }
+        child<QToolButton>(&w, "viewUnified")->click();
+        QTRY_VERIFY(!view->sideBySide());
+
+        // Card lines inserted above a diff shown (refs found after it) leave the buttons on their rows.
+        Repository repo = Repository::open(r.path());
+        DiffView v;
+        v.resize(1000, 700);
+        v.setVersionsReader([&repo](const DiffResult &d, const FileDiff &fd, QStringList *o, QStringList *n) {
+            return DiffEngine::fileVersions(repo, d, fd, o, n);
+        });
+        v.show();
+        CommitInfo c;
+        c.id = Oid::fromHex(id);
+        c.subject = QStringLiteral("Change three functions");
+        c.rawMessage = c.subject.toUtf8();
+        v.showHeader(c, {}, {}, {}, {}, QString());
+        DiffOptions opts;
+        opts.context = 3;
+        v.appendDiff(DiffEngine::diffCommit(repo, c.id, opts));
+        v.showNearby({c.id, {QStringLiteral("main")}, {QStringLiteral("v1.0")}, {QStringLiteral("v2.0")}}, 10);
+        QVERIFY(!v.functionButton(f, 0).isNull());
+        for (QTextBlock b = v.document()->begin(); b.isValid(); b = b.next()) {
+            if (!b.text().startsWith(QLatin1String("@@ -17,"))) continue;
+            const QRect row = v.cursorRect(QTextCursor(b));
+            QVERIFY(qAbs(v.functionButton(f, 0).center().y() - row.center().y()) < row.height() / 2.0);
+        }
+        QVERIFY(v.expandFunction(f, 0));
+        QVERIFY(v.document()->toPlainText().contains(QStringLiteral("\n /* Adds. */\n")));
+        w.close();
+    }
+
     void expandContextMarkdown() {
         // A Markdown file changed at lines 3 and 30 of 40: 20 unchanged lines between the hunks
         // (one with bold text), 7 after the last one.
@@ -1932,6 +2076,9 @@ private slots:
         QVERIFY(diffText(&w).contains(QStringLiteral("\n  Filler 26.\n")));
         QVERIFY(!diffText(&w).contains(QStringLiteral("**")));
         QVERIFY(view->gapButton(md, 1, DiffView::ExpandAll).isNull());
+        // The sticky header names the section the line under it is in.
+        view->verticalScrollBar()->setValue(view->verticalScrollBar()->maximum());
+        QCOMPARE(view->stickyFunction(), QStringLiteral("Title"));
         QVERIFY(view->scrollToLine(md, 16, true));
         const DiffLineInfo info = view->lineInfoAt(view->cursorRect().center());
         QCOMPARE(info.newLine, 16);
