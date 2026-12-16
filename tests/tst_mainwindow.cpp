@@ -1544,6 +1544,15 @@ private slots:
         bool old = false;
         QCOMPARE(view->moveAt(view->cursorRect().center(), &old), 0);
         QVERIFY(old);
+        // The other end in a folded file: the link opens it.
+        view->setFolded(QStringLiteral("b.c"), true);
+        QVERIFY(view->isFolded(QStringLiteral("b.c")));
+        link = view->moveLink(0, true);
+        QVERIFY(!link.isNull());
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, link.center().toPoint());
+        QVERIFY(!view->isFolded(QStringLiteral("b.c")));
+        QCOMPARE(lineFile(), QStringLiteral("b.c"));
+        QVERIFY(view->textCursor().selectedText().contains(QStringLiteral("compute_something")));
 
         // Side by side too.
         child<QToolButton>(&w, "viewSplit")->click();
@@ -1631,6 +1640,84 @@ private slots:
         shot(popup, QStringLiteral("moved-edited-compare"));
         QTest::keyClick(popup, Qt::Key_Escape);
         QTRY_VERIFY(!popup->isVisible());
+        w.close();
+    }
+
+    void foldFiles() {
+        // A commit changing a source file, a generated one, a lock file and 1,600 lines of another.
+        auto numbered = [](const char *word) {
+            QByteArray t;
+            for (int i = 1; i <= 800; ++i) t += word + QByteArray(" ") + QByteArray::number(i) + '\n';
+            return t;
+        };
+        test::TestRepo r;
+        r.commit("Base", {{".gitattributes", "gen/* linguist-generated\n"}, {"a.c", "int a = 1;\n"}, {"big.txt", numbered("line")},
+                          {"gen/out.c", "int generated_one;\n"}, {"package-lock.json", "{ \"v\": 1 }\n"}});
+        const QString id = r.commit("Change", {{"a.c", "int a = 2;\n"}, {"big.txt", numbered("changed")},
+                                               {"gen/out.c", "int generated_two;\n"}, {"package-lock.json", "{ \"v\": 2 }\n"}});
+        const QString lockOnly = r.commit("Lock file only", {{"package-lock.json", "{ \"v\": 3 }\n"}});
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        selectId(&w, id);
+        auto *view = child<DiffView>(&w, "diffView");
+        QTRY_VERIFY(view->files().contains(QStringLiteral("big.txt")));
+        const QString a = QStringLiteral("a.c"), big = QStringLiteral("big.txt"), gen = QStringLiteral("gen/out.c"),
+                      lock = QStringLiteral("package-lock.json");
+        QVERIFY(!view->isFolded(a));
+        QVERIFY(view->isFolded(big) && view->isFolded(gen) && view->isFolded(lock));
+        QString text = diffText(&w);
+        QVERIFY(text.contains(QStringLiteral("int a = 2;")));
+        QVERIFY(!text.contains(QStringLiteral("generated_two")) && !text.contains(QStringLiteral("changed 400")));
+        QVERIFY(text.contains(QStringLiteral("Generated file · 2 lines changed")));
+        QVERIFY(text.contains(QStringLiteral("Large diff · ")));
+        shot(&w, QStringLiteral("fold-files"));
+
+        // "Show" opens a folded file.
+        auto click = [&](const QRectF &b) {
+            QVERIFY(!b.isNull());
+            QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, b.center().toPoint());
+        };
+        click(view->unfoldButton(gen));
+        QVERIFY(!view->isFolded(gen));
+        QVERIFY(diffText(&w).contains(QStringLiteral("generated_two")));
+        // The arrow folds and opens.
+        click(view->foldButton(a));
+        QVERIFY(view->isFolded(a));
+        QVERIFY(!diffText(&w).contains(QStringLiteral("int a = 2;")));
+        QVERIFY(diffText(&w).contains(QStringLiteral("2 lines changed")));
+        // It stays folded when the diff is shown again (side by side here).
+        child<QToolButton>(&w, "viewSplit")->click();
+        QTRY_VERIFY(view->sideBySide());
+        QVERIFY(view->isFolded(a) && !view->isFolded(gen) && view->isFolded(big));
+        child<QToolButton>(&w, "viewUnified")->click();
+        QTRY_VERIFY(!view->sideBySide());
+        click(view->foldButton(a));
+        QVERIFY(!view->isFolded(a));
+
+        // Going to a line of a folded file opens it; folding it from the sticky header keeps its
+        // header at the top.
+        QVERIFY(view->scrollToLine(big, 400, true));
+        QVERIFY(!view->isFolded(big));
+        QCOMPARE(view->fileAtTop(), big);
+        const QRectF arrow = view->foldButton(big);
+        QVERIFY(!arrow.isNull() && arrow.top() < 40);   // the sticky header's
+        click(arrow);
+        QVERIFY(view->isFolded(big));
+        QVERIFY(!view->unfoldButton(big).isNull());   // in view (the rest fits: nothing to scroll)
+
+        // All at once.
+        view->setAllFolded(true);
+        for (const QString &f : {a, big, gen, lock}) QVERIFY2(view->isFolded(f), qPrintable(f));
+        QVERIFY(!view->anyFolded(false));
+        view->setAllFolded(false);
+        for (const QString &f : {a, big, gen, lock}) QVERIFY2(!view->isFolded(f), qPrintable(f));
+
+        // A file alone isn't folded.
+        selectId(&w, lockOnly);
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("\"v\": 3")));
+        QVERIFY(!view->isFolded(lock));
         w.close();
     }
 

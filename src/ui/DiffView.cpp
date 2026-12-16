@@ -19,6 +19,7 @@
 #include <QStyleOptionSlider>
 #include <QTimer>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPlainTextDocumentLayout>
 #include <QTextObjectInterface>
 #include <QToolTip>
@@ -435,6 +436,7 @@ protected:
         case DiffView::BannerStyle: setFormat(0, int(text.size()), fg(st.fgColor)); break;
         case DiffView::HunkStyle: setFormat(0, int(text.size()), fg(st.diffHunkColor)); break;
         case DiffView::MetaStyle: setFormat(0, int(text.size()), fg(Settings::mix(st.fgColor, st.bgColor, 0.5))); break;
+        case DiffView::FoldStyle: setFormat(0, int(text.size()), fg(Settings::mix(st.fgColor, st.bgColor, 0.35))); break;
         case DiffView::ErrorStyle: setFormat(0, int(text.size()), fg(Qt::red)); break;
         case DiffView::FileSepStyle: {
             // Taller line for the header bar painted over it.
@@ -763,6 +765,7 @@ void DiffView::clearAll() {
     m_fileStarts.clear();
     m_hunkActions.clear();
     m_gapRows.clear();
+    m_foldRows.clear();
     m_functionRows.clear();
     m_renameRows.clear();
     m_bannerBlock = -1;
@@ -1246,7 +1249,7 @@ void DiffView::paintEvent(QPaintEvent *e) {
             const QColor bg = moved ? movedBg(style == OldStyle)
                               : style == OldStyle ? st.diffOldBg
                               : style == NewStyle ? st.diffNewBg
-                              : style == HunkStyle || style == GapStyle ? hunkBg
+                              : style == HunkStyle || style == GapStyle || style == FoldStyle ? hunkBg
                               : style == RenameStyle ? renameBg()
                               : style == BannerStyle ? Settings::mix(st.bgColor, renameColor(), Settings::darkTheme() ? 0.16 : 0.1)
                                                      : QColor();
@@ -1285,8 +1288,8 @@ void DiffView::paintEvent(QPaintEvent *e) {
                 if (!hiddenWhileBusy(bt)) paintButton(&p, bt, hunkBg);
         }
     }
-    if (!m_gapRows.isEmpty() || !m_functionRows.isEmpty()) {
-        // The buttons showing unchanged lines, on gap rows and hunk lines, over a patch of the
+    if (!m_gapRows.isEmpty() || !m_functionRows.isEmpty() || !m_foldRows.isEmpty()) {
+        // The buttons showing unchanged lines (and folded files), on gap rows and hunk lines, over a patch of the
         // line's background (a long hunk line's text runs under them).
         QPainter p(viewport());
         const QPointF offset = contentOffset();
@@ -1437,6 +1440,10 @@ DiffView::HeaderLayout DiffView::headerLayout(const QRectF &r, const FileHeader 
     double x = r.left() + 8 + document()->documentMargin();
     const double cy = r.center().y();
     const double s = qMin(r.height() - 6, fm.height() + 2);   // the badge's and copy button's size
+    if (h.foldable && !h.path.isEmpty()) {
+        l.fold = QRectF(x - 4, cy - s / 2, s, s);
+        x += s + 2;
+    }
     if (!h.status.isNull()) {
         l.badge = QRectF(x, cy - s / 2, s, s);
         x += s + 8;
@@ -1556,6 +1563,7 @@ void DiffView::paintFileHeader(QPainter *p, const QRectF &r, const FileHeader &h
     const HeaderLayout l = headerLayout(r, h);
     QFont font = st.uiFont;
     p->setFont(font);
+    if (auto b = foldButtonOf(r, h)) paintButton(p, *b, bg);
     if (!l.badge.isNull()) drawStatusBadge(p, l.badge, h.status);
     headerRightParts(p, r, h);
     if (!l.copy.isNull()) {
@@ -1688,6 +1696,8 @@ bool DiffView::viewportEvent(QEvent *e) {
             case MoveCompareNew:
                 tip = tr("Show how these lines changed as they moved");
                 break;
+            case FoldFileButton: tip = b->hunk == 1 ? tr("Show this file's changes") : tr("Fold this file's changes away"); break;
+            case UnfoldButton: tip = tr("Show this file's changes"); break;
             }
             QToolTip::showText(he->globalPos(), tip, viewport());
             return true;
@@ -1773,6 +1783,7 @@ void DiffView::rerenderBody() {
     m_fileStarts.erase(m_fileStarts.lowerBound(m_headerEnd), m_fileStarts.end());
     for (auto it = m_hunkActions.begin(); it != m_hunkActions.end();) it = it.key() >= m_headerEnd ? m_hunkActions.erase(it) : std::next(it);
     m_gapRows.clear();   // all in the body
+    m_foldRows.clear();
     m_functionRows.clear();
     m_renameRows.clear();
     m_bannerBlock = -1;
@@ -1814,6 +1825,14 @@ void DiffView::appendDiff(const DiffResult &diff) {
         QSet<QString> paths;
         for (const FileDiff &f : diff.files) paths.insert(f.path());
         m_expansions.removeIf([&paths](const auto &it) { return !paths.contains(it.key()); });
+    }
+    // Likewise folds.
+    for (const FileDiff &f : diff.files)
+        if (auto it = m_folds.find(f.path()); it != m_folds.end() && it->diffLines != f.lines) m_folds.erase(it);
+    if (m_folds.size() > 256) {
+        QSet<QString> paths;
+        for (const FileDiff &f : diff.files) paths.insert(f.path());
+        m_folds.removeIf([&paths](const auto &it) { return !paths.contains(it.key()); });
     }
     if (m_markMoved && m_mode == ShowDiff && m_wordMode == LineDiff) {
         m_moves = MovedLines::find(diff);
@@ -2426,10 +2445,17 @@ void DiffView::renderFile(const FileDiff &f) {
     header.actions = fileActionsFor(f);
     header.chips = chipsOf(f);
     f.countChanges(&header.added, &header.removed);
+    header.foldable = foldable(f);
+    header.folded = header.foldable && foldedNow(f);
     m_fileStarts.insert(int(m_meta.size()), header);
     DiffLineInfo fileMeta;
     fileMeta.path = f.path();
     addBodyLine(header.title, FileSepStyle, fileMeta);
+    if (header.folded) {
+        m_foldRows.insert(int(m_meta.size()), f.path());
+        addBodyLine(foldRowText(f), FoldStyle, fileMeta);
+        return;
+    }
     // Body lines are tagged with their hunk (counted from 0 at the first "@@").
     m_curHunk = -1;
     m_curHunkActions = hunkActionsFor(f);
@@ -3207,6 +3233,7 @@ void DiffView::scrollToFile(const QString &path) {
 }
 
 bool DiffView::scrollToLine(const QString &path, int line, bool newSide) {
+    if (isFolded(path)) setFolded(path, false);
     for (int i = 0; i < m_meta.size(); ++i) {
         const DiffLineInfo &m = m_meta[i];
         if (m.path == path && (newSide ? m.newLine : m.oldLine) == line) {
@@ -3745,7 +3772,8 @@ QList<DiffView::Button> DiffView::gapButtons(const QRectF &r, int block) const {
     if (block >= m_meta.size()) return out;
     const auto it = m_gapRows.constFind(block);
     const auto fn = m_functionRows.constFind(block);
-    if (it == m_gapRows.cend() && fn == m_functionRows.cend()) return out;
+    const auto fold = m_foldRows.constFind(block);
+    if (it == m_gapRows.cend() && fn == m_functionRows.cend() && fold == m_foldRows.cend()) return out;
     struct Item {
         int action, hunk;   // Button::hunk: the gap, or the hunk for FunctionButton
         QString text;
@@ -3762,6 +3790,7 @@ QList<DiffView::Button> DiffView::gapButtons(const QRectF &r, int block) const {
         }
     }
     if (fn != m_functionRows.cend()) buttons.append({FunctionButton, fn.value(), tr("Whole function")});
+    if (fold != m_foldRows.cend()) buttons.append({UnfoldButton, -1, tr("Show")});
     const QFontMetricsF fm(buttonFont(), viewport());
     double total = 0;
     QList<double> widths;
@@ -3951,6 +3980,7 @@ void DiffView::shiftBlocks(int from, int k) {
     shiftRows(m_splitRows, from, k);
     shiftRows(m_hunkActions, from, k);
     shiftRows(m_gapRows, from, k);
+    shiftRows(m_foldRows, from, k);
     shiftRows(m_functionRows, from, k);
     shiftRows(m_movedOld, from, k);
     shiftRows(m_movedNew, from, k);
@@ -4006,13 +4036,35 @@ void DiffView::noteMoved(int index, int block) {
     last = qMax(last, block);
 }
 
+namespace {
+
+// The number in its file of line `index` of a two-way diff (`old`: of the old version); 0 if unknown.
+int lineNumberAt(const FileDiff &f, int index, bool old) {
+    int at = index;
+    while (at >= 0 && !f.lines[at].startsWith(QLatin1String("@@"))) --at;
+    int oldFirst = 0, oldCount = 0, newFirst = 0, newCount = 0;
+    if (at < 0 || !parseHunk(f.lines[at], &oldFirst, &oldCount, &newFirst, &newCount)) return 0;
+    int n = old ? oldFirst : newFirst;
+    const QChar skip = old ? QLatin1Char('+') : QLatin1Char('-');
+    for (int i = at + 1; i < index; ++i)
+        if (!f.lines[i].startsWith(skip) && !f.lines[i].startsWith(QLatin1Char('\\'))) ++n;
+    return n;
+}
+
+} // namespace
+
 QString DiffView::moveLinkText(int move, bool fromOld) const {
     if (move < 0 || move >= m_moves.size()) return {};
     const MovedBlock &mb = m_moves[move];
     const MoveRows &rows = m_moveRows[move];
     const int here = fromOld ? rows.oldFirst : rows.newFirst, there = fromOld ? rows.newFirst : rows.oldFirst;
-    if (there < 0 || there >= m_meta.size()) return fromOld ? tr("moved") : tr("moved here");
-    const int line = fromOld ? m_meta[there].newLine : m_meta[there].oldLine;
+    // The other end not shown (its file folded): where it is, from the diff.
+    const bool shown = there >= 0 && there < m_meta.size();
+    const int line = shown ? (fromOld ? m_meta[there].newLine : m_meta[there].oldLine)
+                           : lineNumberAt(m_lastResult.files[fromOld ? mb.newFile : mb.oldFile], fromOld ? mb.newLine : mb.oldLine, !fromOld);
+    const bool up = shown ? there < here
+                    : mb.oldFile != mb.newFile ? (fromOld ? mb.newFile < mb.oldFile : mb.oldFile < mb.newFile)
+                                               : (fromOld ? mb.newLine < mb.oldLine : mb.oldLine < mb.newLine);
     QString where;
     if (mb.oldFile == mb.newFile) {
         where = tr("line %1").arg(line);
@@ -4020,7 +4072,7 @@ QString DiffView::moveLinkText(int move, bool fromOld) const {
         const QString path = m_lastResult.files[fromOld ? mb.newFile : mb.oldFile].path();
         where = QStringLiteral("%1:%2").arg(path.mid(path.lastIndexOf(QLatin1Char('/')) + 1)).arg(line);
     }
-    const QString arrow = there < here ? QStringLiteral(" \u2191") : QStringLiteral(" \u2193");
+    const QString arrow = up ? QStringLiteral(" \u2191") : QStringLiteral(" \u2193");
     if (mb.edited) return (fromOld ? tr("moved to %1, edited") : tr("moved from %1, edited")).arg(where) + arrow;
     return (fromOld ? tr("moved to %1") : tr("moved from %1")).arg(where) + arrow;
 }
@@ -4083,22 +4135,6 @@ QRectF DiffView::moveCompareLink(int move, bool old) const {
     return {};
 }
 
-namespace {
-
-// The number in its file of line `index` of a two-way diff (`old`: of the old version); 0 if unknown.
-int lineNumberAt(const FileDiff &f, int index, bool old) {
-    int at = index;
-    while (at >= 0 && !f.lines[at].startsWith(QLatin1String("@@"))) --at;
-    int oldFirst = 0, oldCount = 0, newFirst = 0, newCount = 0;
-    if (at < 0 || !parseHunk(f.lines[at], &oldFirst, &oldCount, &newFirst, &newCount)) return 0;
-    int n = old ? oldFirst : newFirst;
-    const QChar skip = old ? QLatin1Char('+') : QLatin1Char('-');
-    for (int i = at + 1; i < index; ++i)
-        if (!f.lines[i].startsWith(skip) && !f.lines[i].startsWith(QLatin1Char('\\'))) ++n;
-    return n;
-}
-
-} // namespace
 
 DiffResult DiffView::moveDiff(int move) const {
     DiffResult out;
@@ -4178,6 +4214,13 @@ bool DiffView::showMoveDiff(int move, bool old) {
 
 bool DiffView::goToMoveEnd(int move, bool fromOld) {
     if (move < 0 || move >= m_moveRows.size()) return false;
+    if ((fromOld ? m_moveRows[move].newFirst : m_moveRows[move].oldFirst) < 0) {
+        // Its other end is in a folded file: shown first.
+        const MovedBlock &mb = m_moves[move];
+        const QString path = m_lastResult.files[fromOld ? mb.newFile : mb.oldFile].path();
+        if (isFolded(path)) setFolded(path, false);
+        if (move >= m_moveRows.size()) return false;
+    }
     const MoveRows &rows = m_moveRows[move];
     const int first = fromOld ? rows.newFirst : rows.oldFirst, last = fromOld ? rows.newLast : rows.oldLast;
     if (first < 0) return false;
@@ -4189,6 +4232,110 @@ bool DiffView::goToMoveEnd(int move, bool fromOld) {
     // A few lines below the top, clear of the sticky file header.
     verticalScrollBar()->setValue(qMax(0, fb.firstLineNumber() - 3));
     return true;
+}
+
+// ---- Folded files -------------------------------------------------------------------------------
+
+bool DiffView::foldable(const FileDiff &f) {
+    if (f.submodule >= 0) return false;
+    if (f.image && (!f.oldContents.isEmpty() || !f.newContents.isEmpty())) return true;
+    for (const QString &l : f.lines)
+        if (l.startsWith(QLatin1String("@@"))) return true;
+    return false;
+}
+
+bool DiffView::foldedNow(const FileDiff &f) const {
+    // (appendDiff() drops the folds set for another diff of the file.)
+    if (const auto it = m_folds.constFind(f.path()); it != m_folds.cend()) return it->folded;
+    return !foldReason(f).isEmpty();
+}
+
+QString DiffView::foldReason(const FileDiff &f) const {
+    // A file shown alone is what is wanted.
+    if (m_lastResult.files.size() < 2 || !f.title.isEmpty()) return {};
+    if (DiffEngine::isGenerated(f)) return tr("Generated file");
+    int added = 0, removed = 0;
+    f.countChanges(&added, &removed);
+    if (added + removed >= kFoldLines) return tr("Large diff");
+    return {};
+}
+
+QString DiffView::foldRowText(const FileDiff &f) const {
+    int added = 0, removed = 0;
+    f.countChanges(&added, &removed);
+    const int n = added + removed;
+    const QString what = n == 0 ? tr("Folded") : n == 1 ? tr("1 line changed") : tr("%L1 lines changed").arg(n);
+    const QString reason = foldReason(f);
+    return reason.isEmpty() ? what : reason + QStringLiteral(" · ") + what;
+}
+
+const FileDiff *DiffView::anyFile(const QString &path) const {
+    for (const FileDiff &f : m_lastResult.files)
+        if (f.path() == path) return &f;
+    return nullptr;
+}
+
+bool DiffView::canFold(const QString &path) const {
+    for (const FileHeader &h : m_fileStarts)
+        if (h.path == path) return h.foldable;
+    return false;
+}
+
+bool DiffView::isFolded(const QString &path) const {
+    for (const FileHeader &h : m_fileStarts)
+        if (h.path == path) return h.folded;
+    return false;
+}
+
+bool DiffView::anyFolded(bool folded) const {
+    for (const FileHeader &h : m_fileStarts)
+        if (h.foldable && h.folded == folded) return true;
+    return false;
+}
+
+void DiffView::setFolded(const QString &path, bool folded) {
+    const FileDiff *f = anyFile(path);
+    if (!m_hasResult || !f || !foldable(*f) || foldedNow(*f) == folded) return;
+    // Folded from the sticky header, its file goes to the top; else what is in view stays.
+    int start = -1;
+    for (auto it = m_fileStarts.cbegin(); it != m_fileStarts.cend() && start < 0; ++it)
+        if (it->path == path) start = it.key();
+    const bool above = start >= 0 && start < firstVisibleBlock().blockNumber();
+    m_folds.insert(path, {f->lines, folded});
+    rerenderBody();
+    if (above) scrollToFile(path);
+}
+
+void DiffView::setAllFolded(bool folded) {
+    if (!m_hasResult) return;
+    const QString top = fileAtTop();
+    bool changed = false;
+    for (const FileDiff &f : std::as_const(m_lastResult.files))
+        if (foldable(f) && foldedNow(f) != folded) {
+            m_folds.insert(f.path(), {f.lines, folded});
+            changed = true;
+        }
+    if (!changed) return;
+    rerenderBody();
+    if (folded && !top.isEmpty()) scrollToFile(top);
+}
+
+QRectF DiffView::foldButton(const QString &path) const {
+    FileHeader h;
+    const QRectF sticky = stickyHeader(&h);
+    if (!sticky.isNull() && h.path == path) {
+        const auto b = foldButtonOf(sticky, h);
+        return b ? b->rect : QRectF();
+    }
+    for (const Button &b : visibleButtons())
+        if (b.action == FoldFileButton && b.path == path && (sticky.isNull() || !sticky.intersects(b.rect))) return b.rect;
+    return {};
+}
+
+QRectF DiffView::unfoldButton(const QString &path) const {
+    for (const Button &b : visibleButtons())
+        if (b.action == UnfoldButton && b.path == path) return b.rect;
+    return {};
 }
 
 // ---- Images -------------------------------------------------------------------------------------
@@ -4620,6 +4767,7 @@ QList<DiffView::Button> DiffView::visibleButtons() const {
             const QRectF bar(0, r.top(), viewport()->width(), r.height());
             out += headerButtons(bar, fs.value());
             if (auto c = copyButton(bar, fs.value())) out += *c;
+            if (auto f = foldButtonOf(bar, fs.value())) out += *f;
         }
         if (auto ha = m_hunkActions.constFind(n); ha != m_hunkActions.cend() && n < m_meta.size())
             out += hunkButtons(r, m_meta[n].path, m_meta[n].hunk, ha.value());
@@ -4640,6 +4788,11 @@ std::optional<DiffView::Button> DiffView::copyButton(const QRectF &r, const File
     const QRectF rect = headerLayout(r, h).copy;
     if (rect.isNull() || h.path.isEmpty() || h.plainTitle) return std::nullopt;
     return Button{rect, h.path, -1, CopyPathButton};
+}
+
+std::optional<DiffView::Button> DiffView::foldButtonOf(const QRectF &r, const FileHeader &h) const {
+    if (!h.foldable || h.path.isEmpty()) return std::nullopt;
+    return Button{headerLayout(r, h).fold, h.path, h.folded ? 1 : 0, FoldFileButton};
 }
 
 QRectF DiffView::copyPathButton(const QString &path) const {
@@ -4676,6 +4829,7 @@ std::optional<DiffView::Button> DiffView::buttonAt(const QPointF &pos) const {
         for (const Button &b : headerButtons(sticky, h))
             if (b.rect.contains(pos)) return active(b);
         if (auto c = copyButton(sticky, h); c && c->rect.contains(pos)) return c;
+        if (auto f = foldButtonOf(sticky, h); f && f->rect.contains(pos)) return f;
         return std::nullopt;
     }
     for (const Button &b : visibleButtons())
@@ -4776,6 +4930,37 @@ void DiffView::paintButton(QPainter *p, const Button &b, const QColor &base) con
         p->restore();
         return;
     }
+    if (b.action == FoldFileButton) {
+        // A chevron, dimmed: pointing right when folded (Button::hunk 1), down when not; hovered,
+        // in the text colour on a tinted square.
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing, true);
+        if (hover) {
+            p->setPen(Qt::NoPen);
+            p->setBrush(Settings::mix(base, st.fgColor, 0.12));
+            p->drawRoundedRect(b.rect, b.rect.height() * 0.25, b.rect.height() * 0.25);
+        }
+        const QPointF c = b.rect.center();
+        const double a = b.rect.height() * 0.17;
+        QPainterPath path;
+        if (b.hunk == 1) {
+            path.moveTo(c.x() - a * 0.6, c.y() - a * 1.2);
+            path.lineTo(c.x() + a * 0.6, c.y());
+            path.lineTo(c.x() - a * 0.6, c.y() + a * 1.2);
+        } else {
+            path.moveTo(c.x() - a * 1.2, c.y() - a * 0.6);
+            path.lineTo(c.x(), c.y() + a * 0.6);
+            path.lineTo(c.x() + a * 1.2, c.y() - a * 0.6);
+        }
+        QPen pen(hover ? st.fgColor : Settings::mix(st.fgColor, base, 0.35), qMax(1.5, b.rect.height() * 0.1));
+        pen.setCapStyle(Qt::RoundCap);
+        pen.setJoinStyle(Qt::RoundJoin);
+        p->setPen(pen);
+        p->setBrush(Qt::NoBrush);
+        p->drawPath(path);
+        p->restore();
+        return;
+    }
     if (b.action == CopyPathButton) {
         // Just the glyph, dimmed; hovered, in the text colour on a tinted square.
         if (hover) {
@@ -4849,6 +5034,10 @@ void DiffView::mouseReleaseEvent(QMouseEvent *e) {
                 goToMoveEnd(b->hunk, b->action == MoveToLink);
             } else if (b->action == MoveCompareOld || b->action == MoveCompareNew) {
                 showMoveDiff(b->hunk, b->action == MoveCompareOld);
+            } else if (b->action == FoldFileButton) {
+                setFolded(b->path, b->hunk != 1);
+            } else if (b->action == UnfoldButton) {
+                setFolded(b->path, false);
             } else if (b->action == ImageModeButton) {
                 setImageMode(b->hunk);
             } else if (b->action == MarkdownModeButton) {

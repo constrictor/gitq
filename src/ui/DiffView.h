@@ -92,6 +92,22 @@ public:
     // Shows moveDiff() in a popup below the link on the `old` (or added) end, or below the view's top.
     bool showMoveDiff(int move, bool old);
 
+    // Folding files: the arrow at the left of a file's header bar folds its diff away, to one row
+    // saying what is hidden, with a "Show" button. When the diff has other files, generated files
+    // (DiffEngine::isGenerated()) and diffs of kFoldLines changed lines or more start folded. A
+    // file folded or opened stays so while its diff is the same.
+    static constexpr int kFoldLines = 1500;
+    bool canFold(const QString &path) const;   // the file is shown, with something to fold
+    bool isFolded(const QString &path) const;
+    void setFolded(const QString &path, bool folded);
+    void setAllFolded(bool folded);
+    // Whether some file shown can be folded / is folded.
+    bool anyFolded(bool folded) const;
+    // The fold arrow of `path` (the sticky header's when it covers the file's own bar) and the
+    // "Show" button of its folded row, in viewport coordinates; null if not shown.
+    QRectF foldButton(const QString &path) const;
+    QRectF unfoldButton(const QString &path) const;
+
     // Changed images (FileDiff::image) are shown above their file's diff: side by side, as an onion
     // skin (the new version over the old one, its opacity set with a slider) or swiped (the old
     // version left of a divider dragged across, the new one right of it).
@@ -315,6 +331,7 @@ private:
         GapStyle,     // the place of unchanged lines not shown, with buttons to show them; see m_gapRows
         RenameStyle,  // a removed and an added line differing by a rename, folded; see m_renameRows
         BannerStyle,  // the banner naming the renames
+        FoldStyle,    // a folded file's row, saying what it hides; see m_foldRows
     };
     // A side-by-side row: the old side in the first m_splitWidth characters, the new side after
     // kSplitMiddle more. Kinds: '-' removed, '+' added, ' ' context, null for no line.
@@ -344,6 +361,7 @@ private:
         };
         QList<Chip> chips;
         QString function;   // the sticky header: the function the line under it is in
+        bool foldable = false, folded = false;   // the fold arrow
     };
     static QList<FileHeader::Chip> chipsOf(const FileDiff &f);
     // Adds the lines of a file's diff before its first hunk that are shown: not the paths, nor what
@@ -386,11 +404,14 @@ private:
     // The "compare" link next to an edited move's MoveToLink / MoveFromLink (Button::hunk: the move).
     static constexpr int MoveCompareOld = 0x80000;
     static constexpr int MoveCompareNew = 0x100000;
+    // A header bar's fold arrow, and a folded file's "Show" button.
+    static constexpr int FoldFileButton = 0x200000;
+    static constexpr int UnfoldButton = 0x400000;
     static bool alwaysActive(int action) {
         return action == CopyPathButton || action == MoveFromLink || action == MoveToLink || action == ImageModeButton ||
                action == ViewedButton || action == MarkdownModeButton || isExpandButton(action) ||
                action == FunctionButton || action == FoldRenamesButton || action == MoveCompareOld ||
-               action == MoveCompareNew;
+               action == MoveCompareNew || action == FoldFileButton || action == UnfoldButton;
     }
     // Unchanged lines shown between the hunks of a file.
     struct Expansion {
@@ -533,12 +554,21 @@ private:
         QList<QRectF> chips;     // FileHeader::chips after it (none if there is no room for them all)
         QRectF function;         // FileHeader::function after them, elided to `functionText` (null: none)
         QString functionText;
+        QRectF fold;             // the fold arrow, before the badge (null: none)
     };
     HeaderLayout headerLayout(const QRectF &r, const FileHeader &h) const;
     // The right end of a header bar: buttons, line counts and change bar or "binary", "submodule".
     // Paints them unless `p` is null; returns their left edge.
     double headerRightParts(QPainter *p, const QRectF &r, const FileHeader &h) const;
     std::optional<Button> copyButton(const QRectF &r, const FileHeader &h) const;
+    std::optional<Button> foldButtonOf(const QRectF &r, const FileHeader &h) const;
+    // Folding: whether a file has a body to fold; whether it is folded now; why it starts folded
+    // (empty: it doesn't); the text of its folded row.
+    static bool foldable(const FileDiff &f);
+    bool foldedNow(const FileDiff &f) const;
+    QString foldReason(const FileDiff &f) const;
+    QString foldRowText(const FileDiff &f) const;
+    const FileDiff *anyFile(const QString &path) const;
     // The actions offered for a file / for its hunks with the current action set.
     int fileActionsFor(const FileDiff &f) const;
     int hunkActionsFor(const FileDiff &f) const;
@@ -653,6 +683,12 @@ private:
     int m_curFile = -1;                     // while rendering: index of the file in the diff
     QHash<int, int> m_movedOld, m_movedNew; // block number -> move of its removed / added line
     QHash<int, int> m_editedOld, m_editedNew;   // likewise, of a line changed as it moved
+    struct Fold {
+        QStringList diffLines;   // the file's diff it was set for
+        bool folded;
+    };
+    QHash<QString, Fold> m_folds;           // folds set by the reader, by path
+    QHash<int, QString> m_foldRows;         // block number of a folded file's row -> its path
     QFrame *m_moveDiff = nullptr;           // showMoveDiff()'s popup and its view
     DiffView *m_moveDiffView = nullptr;
     QHash<int, int> m_mdRows;               // block number -> index into m_mdRowInfo

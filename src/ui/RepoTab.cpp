@@ -2070,6 +2070,17 @@ void RepoTab::diffMenu(const DiffLineInfo &info, const QPoint &pos) {
         menu.addAction(tr("Collapse unchanged lines"), this, [this, path = info.path] { m_diff->collapseExpanded(path); })
             ->setEnabled(m_diff->hasExpanded(info.path));
     }
+    // Folding files.
+    if (m_diff->anyFolded(false) || m_diff->anyFolded(true)) {
+        menu.addSeparator();
+        if (!info.path.isEmpty() && m_diff->canFold(info.path)) {
+            const bool folded = m_diff->isFolded(info.path);
+            menu.addAction(folded ? tr("Show file") : tr("Fold file"), this,
+                           [this, path = info.path, folded] { m_diff->setFolded(path, !folded); });
+        }
+        menu.addAction(tr("Fold all files"), this, [this] { m_diff->setAllFolded(true); })->setEnabled(m_diff->anyFolded(false));
+        menu.addAction(tr("Show all files"), this, [this] { m_diff->setAllFolded(false); })->setEnabled(m_diff->anyFolded(true));
+    }
     menu.addSeparator();
     menu.addAction(tr("Copy"), m_diff, &QPlainTextEdit::copy);
     menu.addAction(tr("Select all"), m_diff, &QPlainTextEdit::selectAll);
