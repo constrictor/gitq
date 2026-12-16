@@ -360,6 +360,18 @@ DiffResult fromGitDiff(const Repository &repo, git_diff *diff, const DiffOptions
         f.newId = sideId(d->new_file);
         f.oldWorkdir = sides.oldWorkdir;
         f.newWorkdir = sides.newWorkdir;
+        {
+            // From the work tree's .gitattributes, else the index's, else HEAD's (bare repositories).
+            const char *value = nullptr;
+            const QByteArray path = f.path().toUtf8();
+            if (git_attr_get(&value, repo.raw(), GIT_ATTR_CHECK_FILE_THEN_INDEX | GIT_ATTR_CHECK_INCLUDE_HEAD, path.constData(),
+                             "linguist-generated") == 0) {
+                const git_attr_value_t v = git_attr_value(value);
+                if (v == GIT_ATTR_VALUE_TRUE || (v == GIT_ATTR_VALUE_STRING && qstrcmp(value, "true") == 0)) f.generatedAttr = 1;
+                else if (v == GIT_ATTR_VALUE_FALSE || (v == GIT_ATTR_VALUE_STRING && qstrcmp(value, "false") == 0)) f.generatedAttr = 0;
+            }
+            git_error_clear();
+        }
         BufGuard buf;
         if (p && git_patch_to_buf(&buf.buf, p) == 0) f.lines = splitText(buf.bytes());
         git_error_clear();
@@ -978,6 +990,24 @@ bool DiffEngine::isMarkdownPath(const QString &path) {
     const int dot = int(path.lastIndexOf(QLatin1Char('.')));
     if (dot < 0 || dot < path.lastIndexOf(QLatin1Char('/'))) return false;
     return kExtensions.contains(path.mid(dot + 1).toLower());
+}
+
+bool DiffEngine::isGenerated(const FileDiff &f) {
+    return f.generatedAttr >= 0 ? f.generatedAttr == 1 : isGeneratedPath(f.path());
+}
+
+bool DiffEngine::isGeneratedPath(const QString &path) {
+    static const QSet<QString> kNames = {
+        "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "deno.lock",
+        "Cargo.lock", "go.sum", "Gemfile.lock", "Podfile.lock", "Package.resolved", "composer.lock",
+        "poetry.lock", "Pipfile.lock", "pdm.lock", "uv.lock", "pubspec.lock", "mix.lock", "flake.lock",
+        "packages.lock.json", "paket.lock", "gradle.lockfile", "Cartfile.resolved", "pixi.lock", "conda-lock.yml"};
+    const QString name = path.mid(path.lastIndexOf(QLatin1Char('/')) + 1);
+    if (kNames.contains(name)) return true;
+    const QString lower = name.toLower();
+    return lower.endsWith(QLatin1String(".min.js")) || lower.endsWith(QLatin1String(".min.css")) ||
+           lower.endsWith(QLatin1String(".min.mjs")) || lower.endsWith(QLatin1String(".js.map")) ||
+           lower.endsWith(QLatin1String(".css.map"));
 }
 
 QString DiffEngine::resolveMarkdownLink(const QString &mdPath, const QString &ref) {

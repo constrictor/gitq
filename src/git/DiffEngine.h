@@ -89,6 +89,9 @@ struct FileDiff {
     // no file or its id isn't known) and whether a side is the work tree file.
     Oid oldId, newId;
     bool oldWorkdir = false, newWorkdir = false;
+    // The file's linguist-generated attribute (.gitattributes, as GitHub reads it): 1 set (or
+    // "true"), 0 unset (or "false"), -1 unspecified.
+    int generatedAttr = -1;
 
     QString path() const { return newPath.isEmpty() ? oldPath : newPath; }
     // Numbers of added and removed lines (for combined diffs: lines added / removed against any parent).
@@ -165,6 +168,11 @@ public:
 
     // Whether a path names a Markdown file (.md, .markdown, .mdown, .mkd, .mkdn, .mdwn).
     static bool isMarkdownPath(const QString &path);
+    // Whether a file is made by a tool rather than written: its linguist-generated attribute, or
+    // else its name: lock files of package managers (package-lock.json, yarn.lock, Cargo.lock,
+    // go.sum, ...), minified scripts and style sheets, source maps.
+    static bool isGenerated(const FileDiff &f);
+    static bool isGeneratedPath(const QString &path);
     // Largest Markdown file read for DiffOptions::markdown (bigger ones show their source).
     static constexpr qint64 kMaxMarkdownBytes = 4 * 1024 * 1024;
     // The repository path a link or picture reference `ref` in the Markdown file `mdPath` points

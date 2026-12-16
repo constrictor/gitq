@@ -610,6 +610,42 @@ private slots:
             QVERIFY2(!DiffEngine::isMarkdownPath(p), p);
     }
 
+    void generatedFiles() {
+        test::TestRepo r;
+        const QByteArray attrs = "gen/** linguist-generated\nyarn.lock -linguist-generated\ndocs/*.txt linguist-generated=true\n"
+                                 "keep.min.js linguist-generated=false\n";
+        const QStringList paths = {"gen/out.c", "yarn.lock", "package-lock.json", "src/a.c", "docs/x.txt", "app.min.js", "keep.min.js"};
+        QList<QPair<QString, QByteArray>> v1{{".gitattributes", attrs}}, v2;
+        for (const QString &p : paths) {
+            v1.append({p, "one\n"});
+            v2.append({p, "two\n"});
+        }
+        r.commit("a", v1);
+        r.commit("b", v2);
+        auto check = [&] {
+            Repository repo = r.open();
+            const DiffResult d = DiffEngine::diffCommit(repo, Oid::fromHex(r.rev("HEAD")), DiffOptions());
+            QHash<QString, QPair<int, bool>> got;
+            for (const FileDiff &f : d.files) got.insert(f.path(), {f.generatedAttr, DiffEngine::isGenerated(f)});
+            QCOMPARE(got.value("gen/out.c"), qMakePair(1, true));
+            QCOMPARE(got.value("yarn.lock"), qMakePair(0, false));          // the attribute wins over the name
+            QCOMPARE(got.value("package-lock.json"), qMakePair(-1, true));  // by its name
+            QCOMPARE(got.value("src/a.c"), qMakePair(-1, false));
+            QCOMPARE(got.value("docs/x.txt"), qMakePair(1, true));
+            QCOMPARE(got.value("app.min.js"), qMakePair(-1, true));
+            QCOMPARE(got.value("keep.min.js"), qMakePair(0, false));
+        };
+        check();
+        // Without the work tree's file: the index's.
+        QVERIFY(QFile::remove(QDir(r.path()).filePath(".gitattributes")));
+        check();
+
+        for (const char *p : {"Cargo.lock", "web/yarn.lock", "go.sum", "poetry.lock", "a/b/pnpm-lock.yaml", "x.MIN.JS", "s.css.map"})
+            QVERIFY2(DiffEngine::isGeneratedPath(p), p);
+        for (const char *p : {"lock", "Cargo.toml", "go.mod", "yarn.lock.txt", "min.js", "a.js", ""})
+            QVERIFY2(!DiffEngine::isGeneratedPath(p), p);
+    }
+
     void wordDiff() {
         auto segs = DiffEngine::wordDiff("int foo = 1;", "int bar = 1;");
         QCOMPARE(segs.size(), 4);

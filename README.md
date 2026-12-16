@@ -97,6 +97,13 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   lines: `+x` / `−x` for a file made executable or no longer, `executable` / `symlink` for such a new
   file, other mode changes as `file → symlink`, and `renamed 92%` (how similar a renamed file is);
   their tooltips give the modes. A rename or mode change alone says "No changes to the content".
+  The arrow at the left of a header bar folds the file's diff away, to one row saying how many
+  lines changed with a *Show* button; the diff pane's menu has *Fold file*, *Fold all files* and
+  *Show all files*. When a commit changes other files too, generated files start folded: those the
+  `linguist-generated` attribute marks (as on GitHub; `-linguist-generated` opens them), lock files
+  (`package-lock.json`, `yarn.lock`, `Cargo.lock`, `go.sum`, ...), minified scripts and source maps,
+  as do diffs of 1,500 changed lines or more. A file stays folded or open while its diff is the
+  same; going to one of its lines (search results, blame) opens it.
   Removed and added lines have tinted backgrounds (the text keeps its colour, the +/- marks take the
   line's); in a removed line and the most similar added line the changed words get a stronger tint.
   Code is syntax highlighted by a small built-in highlighter (keywords, types, strings, comments,
