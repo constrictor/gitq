@@ -122,7 +122,7 @@ void FileListModel::rebuild() {
         }
     }
 
-    // Tree: folders first, then by name. Then rows and lookups.
+    // Tree: folders first, then by name. Then rows, lookups and the folders' line counts.
     std::function<void(Node *)> finish = [&](Node *p) {
         if (m_mode == Tree) {
             std::stable_sort(p->children.begin(), p->children.end(), [](const auto &a, const auto &b) {
@@ -138,6 +138,23 @@ void FileListModel::rebuild() {
             if (n->kind == Node::Folder) m_byFolder.insert(n->folder, n);
             else if (n->kind == Node::File || n->kind == Node::Submodule) m_byPath.insert(n->e.path, n);
             finish(n);
+        }
+        // A folder's line counts are its files' and subfolders' together. A submodule's files count
+        // for the submodule, not for the folder holding it, and binary files have no lines: a folder
+        // with no file counted (only binary files, or the full tree's files) has none.
+        if (p->kind != Node::Folder) return;
+        int added = 0, removed = 0;
+        bool counted = false;
+        for (const auto &c : p->children) {
+            if (c->kind == Node::Submodule || (c->kind == Node::File && c->e.binary) || c->e.added < 0 || c->e.removed < 0)
+                continue;
+            added += c->e.added;
+            removed += c->e.removed;
+            counted = true;
+        }
+        if (counted) {
+            p->e.added = added;
+            p->e.removed = removed;
         }
     };
     finish(m_root.get());
