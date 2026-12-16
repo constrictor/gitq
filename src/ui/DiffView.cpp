@@ -45,6 +45,31 @@ const QRegularExpression &hunkRe() {
     return re;
 }
 
+// The old and new lines a two-way hunk covers: the first one and how many. A side with none
+// starts after the line its header names.
+bool parseHunk(const QString &line, int *oldFirst, int *oldCount, int *newFirst, int *newCount) {
+    static const QRegularExpression re(QStringLiteral("^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@"));
+    const auto m = re.match(line);
+    if (!m.hasMatch()) return false;
+    *oldCount = m.capturedLength(2) ? m.captured(2).toInt() : 1;
+    *newCount = m.capturedLength(4) ? m.captured(4).toInt() : 1;
+    *oldFirst = m.captured(1).toInt() + (*oldCount ? 0 : 1);
+    *newFirst = m.captured(3).toInt() + (*newCount ? 0 : 1);
+    return true;
+}
+
+// `s` with its tabs turned into spaces up to the next tab stop.
+QString expandTabs(const QString &s) {
+    if (!s.contains(QLatin1Char('\t'))) return s;
+    const int tab = qMax(1, Settings::instance().tabStop);
+    QString out;
+    for (QChar c : s) {
+        if (c == QLatin1Char('\t')) out += QString(tab - out.size() % tab, QLatin1Char(' '));
+        else out += c;
+    }
+    return out;
+}
+
 } // namespace
 
 namespace {
@@ -583,6 +608,7 @@ void DiffView::clearAll() {
     m_pending.clear();
     m_fileStarts.clear();
     m_hunkActions.clear();
+    m_gapRows.clear();
     m_pressedButton.reset();
     m_hoverButton = {};
     m_busyHunkFile.clear();   // its hunks are numbered anew
@@ -996,8 +1022,8 @@ void DiffView::paintEvent(QPaintEvent *e) {
             const QColor bg = moved ? movedBg(style == OldStyle)
                               : style == OldStyle ? st.diffOldBg
                               : style == NewStyle ? st.diffNewBg
-                              : style == HunkStyle ? hunkBg
-                                                   : QColor();
+                              : style == HunkStyle || style == GapStyle ? hunkBg
+                                                                        : QColor();
             if (bg.isValid()) p.fillRect(QRectF(0, r.top(), viewport()->width(), r.height()), bg);
             if (auto md = m_mdRows.constFind(n); md != m_mdRows.cend()) paintMarkdownRow(&p, r, m_mdRowInfo[*md]);
         }
@@ -1031,6 +1057,22 @@ void DiffView::paintEvent(QPaintEvent *e) {
             p.fillRect(QRectF(buttons.last().rect.left() - 8, r.top(), r.right() - buttons.last().rect.left() + 8, r.height()), hunkBg);
             for (const Button &bt : buttons)
                 if (!hiddenWhileBusy(bt)) paintButton(&p, bt, hunkBg);
+        }
+    }
+    if (!m_gapRows.isEmpty()) {
+        // The buttons showing unchanged lines, on gap rows and hunk lines, over a patch of the
+        // line's background (a long hunk line's text runs under them).
+        QPainter p(viewport());
+        const QPointF offset = contentOffset();
+        const QColor hunkBg = Settings::mix(st.bgColor, st.diffHunkColor, Settings::darkTheme() ? 0.12 : 0.06);
+        for (QTextBlock b = firstVisibleBlock(); b.isValid(); b = b.next()) {
+            const QRectF r = blockBoundingGeometry(b).translated(offset);
+            if (r.top() > e->rect().bottom()) break;
+            const QList<Button> buttons = gapButtons(r, b.blockNumber());
+            if (buttons.isEmpty()) continue;
+            const QRectF first = buttons.first().rect, last = buttons.last().rect;
+            p.fillRect(QRectF(first.left() - 6, first.top() - 1, last.right() - first.left() + 12, first.height() + 2), hunkBg);
+            for (const Button &bt : buttons) paintButton(&p, bt, hunkBg);
         }
     }
     if (!m_moves.isEmpty()) {
@@ -1325,6 +1367,17 @@ bool DiffView::viewportEvent(QEvent *e) {
                                         "hunks as in the source)")
                                    : tr("Show the Markdown source");
                 break;
+            case ExpandUpButton: tip = tr("Show %1 more lines above this hunk").arg(kExpandStep); break;
+            case ExpandDownButton: tip = tr("Show %1 more lines below the hunk above").arg(kExpandStep); break;
+            case ExpandAllButton: {
+                int hidden = -1;
+                for (auto it = m_gapRows.cbegin(); it != m_gapRows.cend(); ++it)
+                    if (it->gap == b->hunk && it.key() < m_meta.size() && m_meta[it.key()].path == b->path) hidden = it->hidden;
+                tip = hidden < 0    ? tr("Show the rest of the file")
+                      : hidden == 1 ? tr("Show the unchanged line hidden here")
+                                    : tr("Show the %1 unchanged lines hidden here").arg(hidden);
+                break;
+            }
             case MoveFromLink:
             case MoveToLink: {
                 const MovedBlock &mb = m_moves[b->hunk];
@@ -1392,6 +1445,7 @@ void DiffView::rerenderBody() {
     for (auto it = m_wordRanges.begin(); it != m_wordRanges.end();) it = it.key() >= m_headerEnd ? m_wordRanges.erase(it) : std::next(it);
     m_fileStarts.erase(m_fileStarts.lowerBound(m_headerEnd), m_fileStarts.end());
     for (auto it = m_hunkActions.begin(); it != m_hunkActions.end();) it = it.key() >= m_headerEnd ? m_hunkActions.erase(it) : std::next(it);
+    m_gapRows.clear();   // all in the body
     m_splitRows.clear();
     m_movedOld.clear();
     m_movedNew.clear();
@@ -1420,6 +1474,15 @@ void DiffView::appendDiff(const DiffResult &diff) {
     m_moves.clear();
     m_moveRows.clear();
     m_movedAt.clear();
+    // The unchanged lines shown of a file stay while its diff is the same; those of files not in
+    // this diff are kept for a while (another file selected, then this one again).
+    for (const FileDiff &f : diff.files)
+        if (auto it = m_expansions.find(f.path()); it != m_expansions.end() && it->diffLines != f.lines) m_expansions.erase(it);
+    if (m_expansions.size() > 64) {
+        QSet<QString> paths;
+        for (const FileDiff &f : diff.files) paths.insert(f.path());
+        m_expansions.removeIf([&paths](const auto &it) { return !paths.contains(it.key()); });
+    }
     if (m_markMoved && m_mode == ShowDiff && m_wordMode == LineDiff) {
         m_moves = MovedLines::find(diff);
         m_moveRows.resize(m_moves.size());
@@ -1535,16 +1598,7 @@ double DiffView::changedWords(const QString &oldText, const QString &newText, in
 
 void DiffView::renderSplitFile(const FileDiff &f, const DiffLineInfo &fileMeta) {
     const QString path = f.path();
-    const int tab = qMax(1, Settings::instance().tabStop);
-    auto expand = [tab](const QString &s) {
-        if (!s.contains(QLatin1Char('\t'))) return s;
-        QString out;
-        for (QChar c : s) {
-            if (c == QLatin1Char('\t')) out += QString(tab - out.size() % tab, QLatin1Char(' '));
-            else out += c;
-        }
-        return out;
-    };
+    const QList<Gap> gaps = gapsOf(f, expansionFor(f));
     bool inHunks = false;
     int oldNo = 0, newNo = 0;
     QList<SideLine> dels, adds;
@@ -1595,7 +1649,9 @@ void DiffView::renderSplitFile(const FileDiff &f, const DiffLineInfo &fileMeta) 
                 oldNo = m.captured(1).toInt();
                 newNo = m.captured(2).toInt();
             }
+            const auto onHunk = renderGap(f, gaps, m_curHunk, fileMeta);
             addBodyLine(line, HunkStyle, fileMeta);
+            if (onHunk) m_gapRows.insert(int(m_meta.size()) - 1, *onHunk);
             continue;
         }
         if (line.startsWith(QLatin1Char('\\'))) {
@@ -1604,7 +1660,7 @@ void DiffView::renderSplitFile(const FileDiff &f, const DiffLineInfo &fileMeta) 
             continue;
         }
         const QChar kind = line.isEmpty() ? QLatin1Char(' ') : line[0];
-        const QString text = expand(line.mid(1));
+        const QString text = expandTabs(line.mid(1));
         if (kind == QLatin1Char('-')) {
             if (!adds.isEmpty()) flush();
             dels.append({kind, text, oldNo++, li});
@@ -1616,6 +1672,7 @@ void DiffView::renderSplitFile(const FileDiff &f, const DiffLineInfo &fileMeta) 
         }
     }
     flush();
+    renderGap(f, gaps, int(gaps.size()) - 1, fileMeta);   // after the last hunk
     placeImage();
 }
 
@@ -1704,6 +1761,7 @@ void DiffView::renderFile(const FileDiff &f) {
     bool inHunks = false;
     int oldNo = 0, newNo = 0;
     QStringList dels, adds;
+    const QList<Gap> gaps = gapsOf(f, expansionFor(f));   // none for combined diffs
     const bool words = m_wordMode != LineDiff && n == 1 && m_mode == ShowDiff;
     // Line diff: a run of removed lines followed by added ones is emitted together, so that each
     // removed line and the added line paired with it can show which words changed.
@@ -1775,7 +1833,9 @@ void DiffView::renderFile(const FileDiff &f) {
                 auto pm = plus.match(line);
                 if (pm.hasMatch()) newNo = pm.captured(1).toInt();
             }
+            const auto onHunk = renderGap(f, gaps, m_curHunk, fileMeta);
             addBodyLine(line, HunkStyle, fileMeta);
+            if (onHunk) m_gapRows.insert(int(m_meta.size()) - 1, *onHunk);
             continue;
         }
         if (line.startsWith(QLatin1Char('\\'))) {
@@ -1815,6 +1875,7 @@ void DiffView::renderFile(const FileDiff &f) {
     }
     flushRun();
     flushLines();
+    renderGap(f, gaps, int(gaps.size()) - 1, fileMeta);   // after the last hunk
     placeImage();
 }
 
@@ -2094,6 +2155,15 @@ bool DiffView::renderMarkdownFile(const FileDiff &f, const DiffLineInfo &fileMet
         }
         if (!inHunks) return false;
     }
+    // Unchanged lines shown between the hunks are rendered too (the version the view shows).
+    const Expansion *expansion = expansionFor(f);
+    const QList<Gap> gaps = gapsOf(f, expansion);
+    if (expansion && expansion->loaded) {
+        const bool old = m_mode == ShowOld;
+        QSet<int> &wanted = old ? oldWanted : newWanted;
+        for (const Gap &g : gaps)
+            for (int i = 0; i < g.size; ++i) wanted.insert((old ? g.oldStart : g.newStart) + i - 1);
+    }
     const QString path = f.path();
     const QString oldMd = f.oldPath.isEmpty() ? path : f.oldPath, newMd = f.newPath.isEmpty() ? path : f.newPath;
     auto canShow = [](const QHash<QString, QByteArray> &pictures, const QString &mdPath) {
@@ -2111,6 +2181,19 @@ bool DiffView::renderMarkdownFile(const FileDiff &f, const DiffLineInfo &fileMet
     auto row = [&](const Markdown::Line &l, bool old, quint8 style, const DiffLineInfo &meta, const QList<WordRange> &words) {
         const QString prefix = diff ? QString(meta.kind) + QLatin1Char(' ') : QString();
         addMarkdownRow(prefix, l, old, old ? oldMd : newMd, style, meta, words, old ? f.oldPictures : f.newPictures);
+    };
+    // An unchanged line shown between hunks (see renderGap()), rendered.
+    auto gapLine = [&](int oldLine, int newLine) {
+        DiffLineInfo meta;
+        meta.path = path;
+        meta.kind = QLatin1Char(' ');
+        meta.oldLine = oldLine;
+        meta.newLine = newLine;
+        const bool old = m_mode == ShowOld;
+        const QList<Markdown::Line> &rendered = old ? oldR : newR;
+        const int i = (old ? oldLine : newLine) - 1;
+        if (i >= 0 && i < rendered.size()) row(rendered[i], old, PlainStyle, meta, {});
+        else addContextLine(path, *expansion, oldLine, newLine);   // the text read for the diff is shorter
     };
     // A run of removed lines followed by added ones is emitted together, so that each removed
     // line and the added line paired with it show which words changed (in the rendered text).
@@ -2193,7 +2276,9 @@ bool DiffView::renderMarkdownFile(const FileDiff &f, const DiffLineInfo &fileMet
             const auto m = hunkRangeRe().match(line);
             oldNo = m.captured(1).toInt();
             newNo = m.captured(3).toInt();
+            const auto onHunk = renderGap(f, gaps, m_curHunk, fileMeta, gapLine);
             addBodyLine(hunkLabel(li, m), HunkStyle, fileMeta);
+            if (onHunk) m_gapRows.insert(int(m_meta.size()) - 1, *onHunk);
             continue;
         }
         if (line.startsWith(QLatin1Char('\\'))) {
@@ -2221,6 +2306,7 @@ bool DiffView::renderMarkdownFile(const FileDiff &f, const DiffLineInfo &fileMet
         row(l, old, isDel ? OldStyle : isAdd ? NewStyle : PlainStyle, meta, {});
     }
     flushLines();
+    renderGap(f, gaps, int(gaps.size()) - 1, fileMeta, gapLine);   // after the last hunk
     return true;
 }
 
@@ -2704,6 +2790,252 @@ QList<QPair<int, QRectF>> layoutButtons(const QPaintDevice *device, int actions,
 }
 
 } // namespace
+
+// ---- Unchanged lines between hunks ------------------------------------------------------------
+
+QList<DiffView::Gap> DiffView::gapsOf(const FileDiff &f, const Expansion *e) const {
+    if (!m_versionsReader || !m_lineNumbers || f.numParents > 1 || f.binary || f.submodule >= 0 || !f.title.isEmpty() ||
+        (e && e->failed))
+        return {};
+    QList<Gap> gaps;
+    int oldNext = 1, newNext = 1;   // the first lines after the hunk above
+    int trailingContext = 0;        // context lines ending the last hunk
+    bool atEnd = false;             // the last hunk reaches the end of a side ("\ No newline")
+    for (const QString &line : f.lines) {
+        if (line.startsWith(QLatin1String("@@"))) {
+            int oldFirst, oldCount, newFirst, newCount;
+            if (!parseHunk(line, &oldFirst, &oldCount, &newFirst, &newCount)) return {};
+            const int size = oldFirst - oldNext;
+            gaps.append({oldNext, newNext, size > 0 && size == newFirst - newNext ? size : 0});
+            oldNext = oldFirst + oldCount;
+            newNext = newFirst + newCount;
+            trailingContext = 0;
+            atEnd = false;
+        } else if (!gaps.isEmpty()) {
+            if (line.startsWith(QLatin1Char('\\'))) atEnd = true;
+            else if (line.isEmpty() || line.startsWith(QLatin1Char(' '))) ++trailingContext;
+            else trailingContext = 0;
+        }
+    }
+    if (gaps.isEmpty()) return {};
+    // After the last hunk: lines unless the hunk got to the end of the file (it ends with fewer
+    // context lines than asked for); how many only once the versions are read.
+    Gap tail{oldNext, newNext, 0};
+    if (e && e->loaded)
+        tail.size = qMax(0, int(qMin(e->oldLines.size() - oldNext, e->newLines.size() - newNext)) + 1);
+    else if (!atEnd && (m_lastResult.context < 0 || trailingContext >= m_lastResult.context))
+        tail.size = -1;
+    gaps.append(tail);
+    return gaps;
+}
+
+const DiffView::Expansion *DiffView::expansionFor(const FileDiff &f) const {
+    const auto it = m_expansions.constFind(f.path());
+    return it != m_expansions.cend() && it->diffLines == f.lines ? &*it : nullptr;
+}
+
+const FileDiff *DiffView::shownFile(const QString &path) const {
+    for (const FileDiff &f : m_lastResult.files)
+        if (f.path() == path && f.numParents == 1) return &f;
+    return nullptr;
+}
+
+DiffView::Expansion *DiffView::loadedExpansion(const FileDiff &f) {
+    if (!m_versionsReader) return nullptr;
+    Expansion &e = m_expansions[f.path()];
+    if (e.diffLines != f.lines) {   // what was shown was for another diff of the file
+        e = Expansion();
+        e.diffLines = f.lines;
+    }
+    if (e.failed) return nullptr;
+    if (e.loaded) return &e;
+    bool ok = m_versionsReader(m_lastResult, f, &e.oldLines, &e.newLines);
+    if (ok) {
+        // The versions must have the lines the hunks say are between them.
+        e.loaded = true;
+        const QList<Gap> gaps = gapsOf(f, &e);
+        for (int g = 0; ok && g + 1 < gaps.size(); ++g)
+            ok = gaps[g].oldStart + gaps[g].size - 1 <= e.oldLines.size() &&
+                 gaps[g].newStart + gaps[g].size - 1 <= e.newLines.size();
+    }
+    if (ok) return &e;
+    e.loaded = false;
+    e.failed = true;   // its buttons go
+    e.oldLines.clear();
+    e.newLines.clear();
+    emit statusMessage(tr("Can't read the versions of %1 to show more of it").arg(f.path()), 5000);
+    rerenderBody();
+    return nullptr;
+}
+
+std::optional<DiffView::GapRow> DiffView::renderGap(const FileDiff &f, const QList<Gap> &gaps, int gap,
+                                                    const DiffLineInfo &fileMeta, const GapLineAdder &addLine) {
+    if (gap < 0 || gap >= gaps.size() || gaps[gap].size == 0) return std::nullopt;
+    const Gap &g = gaps[gap];
+    const bool trailing = gap == gaps.size() - 1;
+    const Expansion *e = expansionFor(f);
+    int top = 0, bottom = 0;
+    if (e && e->loaded && g.size > 0) {
+        const QPair<int, int> shown = e->shown.value(gap);
+        top = qMin(shown.first, g.size);
+        bottom = trailing ? 0 : qMin(shown.second, g.size - top);
+    }
+    const int hidden = g.size < 0 ? -1 : g.size - top - bottom;
+    QScopedValueRollback outside(m_curHunk, -1);   // the lines belong to no hunk
+    auto add = [&](int i) {
+        if (addLine) addLine(g.oldStart + i, g.newStart + i);
+        else addContextLine(f.path(), *e, g.oldStart + i, g.newStart + i);
+    };
+    for (int i = 0; i < top; ++i) add(i);
+    std::optional<GapRow> onHunk;
+    if (hidden != 0) {
+        const GapRow row{gap, hidden, !trailing, gap > 0};
+        if (bottom == 0 && !trailing) {
+            onHunk = row;
+        } else {
+            m_gapRows.insert(int(m_meta.size()), row);
+            addBodyLine(QString(), GapStyle, fileMeta);
+        }
+    }
+    for (int i = g.size - bottom; i < g.size; ++i) add(i);
+    return onHunk;
+}
+
+void DiffView::addContextLine(const QString &path, const Expansion &e, int oldNo, int newNo) {
+    const QString oldText = e.oldLines.value(oldNo - 1), newText = e.newLines.value(newNo - 1);
+    if (m_splitWidth > 0) {
+        addSplitRows(path, {QLatin1Char(' '), expandTabs(oldText), oldNo, -1},
+                     {QLatin1Char(' '), expandTabs(newText), newNo, -1});
+        return;
+    }
+    DiffLineInfo meta;
+    meta.path = path;
+    meta.kind = QLatin1Char(' ');
+    meta.oldLine = oldNo;
+    meta.newLine = newNo;
+    if (m_mode == ShowDiff) addBodyLine(QLatin1Char(' ') + newText, PlainStyle, meta, {}, 1);
+    else addBodyLine(m_mode == ShowOld ? oldText : newText, PlainStyle, meta);
+}
+
+bool DiffView::expandGap(const QString &path, int gap, int how) {
+    const FileDiff *f = shownFile(path);
+    if (!f) return false;
+    Expansion *e = loadedExpansion(*f);
+    if (!e) return false;
+    const QList<Gap> gaps = gapsOf(*f, e);
+    if (gap < 0 || gap >= gaps.size() || gaps[gap].size <= 0) return false;
+    const int size = gaps[gap].size;
+    const bool trailing = gap == gaps.size() - 1;
+    QPair<int, int> &shown = e->shown[gap];
+    shown.first = qMin(shown.first, size);
+    shown.second = trailing ? 0 : qMin(shown.second, size - shown.first);
+    const int hidden = size - shown.first - shown.second;
+    if (hidden <= 0) return false;
+    if (how == ExpandAll || hidden <= kExpandStep) shown.first = size - shown.second;
+    else if (how == ExpandUp && !trailing) shown.second += kExpandStep;
+    else if (how == ExpandDown && gap > 0) shown.first += kExpandStep;
+    else return false;
+    rerenderBody();
+    return true;
+}
+
+bool DiffView::canExpand(const QString &path) const {
+    const FileDiff *f = shownFile(path);
+    if (!f) return false;
+    const Expansion *e = expansionFor(*f);
+    const QList<Gap> gaps = gapsOf(*f, e);
+    for (int g = 0; g < gaps.size(); ++g) {
+        if (gaps[g].size < 0) return true;
+        const QPair<int, int> shown = e && e->loaded ? e->shown.value(g) : QPair<int, int>();
+        if (shown.first + shown.second < gaps[g].size) return true;
+    }
+    return false;
+}
+
+bool DiffView::hasExpanded(const QString &path) const {
+    const FileDiff *f = shownFile(path);
+    const Expansion *e = f ? expansionFor(*f) : nullptr;
+    if (!e || !e->loaded) return false;
+    for (const QPair<int, int> &s : e->shown)
+        if (s.first > 0 || s.second > 0) return true;
+    return false;
+}
+
+bool DiffView::expandWholeFile(const QString &path) {
+    if (!canExpand(path)) return false;
+    const FileDiff *f = shownFile(path);
+    Expansion *e = loadedExpansion(*f);
+    if (!e) return false;
+    const QList<Gap> gaps = gapsOf(*f, e);
+    for (int g = 0; g < gaps.size(); ++g) {
+        QPair<int, int> &shown = e->shown[g];
+        shown.second = qMin(shown.second, gaps[g].size);
+        shown.first = gaps[g].size - shown.second;
+    }
+    rerenderBody();
+    return true;
+}
+
+void DiffView::collapseExpanded(const QString &path) {
+    if (!hasExpanded(path)) return;
+    m_expansions[path].shown.clear();
+    rerenderBody();
+}
+
+QList<DiffView::Button> DiffView::gapButtons(const QRectF &r, int block) const {
+    QList<Button> out;
+    const auto it = m_gapRows.constFind(block);
+    if (it == m_gapRows.cend() || block >= m_meta.size()) return out;
+    const GapRow &g = *it;
+    QList<QPair<int, QString>> buttons;   // left to right
+    if (g.hidden > 0 && g.hidden <= kExpandStep) {
+        buttons.append({ExpandAllButton, g.hidden == 1 ? tr("Show 1 line") : tr("Show %1 lines").arg(g.hidden)});
+    } else {
+        if (g.down) buttons.append({ExpandDownButton, QStringLiteral("↓ ") + tr("%1 lines").arg(kExpandStep)});
+        if (g.up) buttons.append({ExpandUpButton, QStringLiteral("↑ ") + tr("%1 lines").arg(kExpandStep)});
+        buttons.append({ExpandAllButton, g.hidden < 0 ? tr("Show all") : tr("Show all %1").arg(g.hidden)});
+    }
+    const QFontMetricsF fm(buttonFont(), viewport());
+    double total = 0;
+    QList<double> widths;
+    for (const auto &b : std::as_const(buttons)) {
+        widths << fm.horizontalAdvance(b.second) + 16;
+        total += widths.last() + 6;
+    }
+    total -= 6;
+    // On a gap row at the start of the text; on a hunk line after its text, or as far right as
+    // they fit, left of its stage buttons.
+    double x = r.left() + document()->documentMargin(), cy = r.center().y(), lineH = r.height();
+    if (m_style[block] != GapStyle) {
+        const QTextBlock b = document()->findBlockByNumber(block);
+        const QTextLayout *layout = b.layout();
+        if (layout && layout->lineCount() > 0) {
+            const QTextLine last = layout->lineAt(layout->lineCount() - 1);
+            x = r.left() + last.x() + last.naturalTextWidth() + 2 * charWidth();
+            cy = r.top() + last.y() + last.height() / 2;
+            lineH = last.height();
+        }
+        double limit = viewport()->width() - 10;
+        if (auto ha = m_hunkActions.constFind(block); ha != m_hunkActions.cend()) {
+            const QList<Button> stage = hunkButtons(r, m_meta[block].path, m_meta[block].hunk, ha.value());
+            if (!stage.isEmpty()) limit = stage.last().rect.left() - 12;
+        }
+        if (x + total > limit) x = qMax(r.left() + document()->documentMargin(), limit - total);
+    }
+    const double h = qMin(lineH - 2, fm.height() + 4);
+    for (int i = 0; i < buttons.size(); ++i) {
+        out.append({QRectF(x, cy - h / 2, widths[i], h), m_meta[block].path, g.gap, buttons[i].first, buttons[i].second});
+        x += widths[i] + 6;
+    }
+    return out;
+}
+
+QRectF DiffView::gapButton(const QString &path, int gap, int how) const {
+    const int action = ExpandUpButton << how;
+    for (const Button &b : visibleButtons())
+        if (b.action == action && b.hunk == gap && b.path == path) return b.rect;
+    return {};
+}
 
 // ---- Moved code -------------------------------------------------------------------------------
 
@@ -3248,6 +3580,7 @@ QList<DiffView::Button> DiffView::visibleButtons() const {
         }
         if (auto ha = m_hunkActions.constFind(n); ha != m_hunkActions.cend() && n < m_meta.size())
             out += hunkButtons(r, m_meta[n].path, m_meta[n].hunk, ha.value());
+        out += gapButtons(r, n);
         out += moveLinks(n, r);
         if (auto im = m_imageBlocks.constFind(n); im != m_imageBlocks.cend()) {
             const ImageLayout l = imageLayout(r, m_images[im.value()]);
@@ -3413,7 +3746,7 @@ void DiffView::paintButton(QPainter *p, const Button &b, const QColor &base) con
         return;
     }
     const bool danger = b.action == DiscardAction || b.action == DeleteAction;
-    const bool disabled = m_actionsBusy;   // a staging operation runs
+    const bool disabled = m_actionsBusy && !alwaysActive(b.action);   // a staging operation runs
     p->save();
     p->setRenderHint(QPainter::Antialiasing, true);
     p->setPen(Settings::mix(base, st.fgColor, disabled ? 0.12 : hover ? 0.4 : 0.25));
@@ -3423,7 +3756,7 @@ void DiffView::paintButton(QPainter *p, const Button &b, const QColor &base) con
     p->setFont(buttonFont());
     const QColor fg = danger ? removedColor() : st.fgColor;
     p->setPen(disabled ? Settings::mix(fg, base, 0.6) : fg);
-    p->drawText(b.rect, Qt::AlignCenter, actionLabel(b.action, b.hunk >= 0));
+    p->drawText(b.rect, Qt::AlignCenter, b.text.isEmpty() ? actionLabel(b.action, b.hunk >= 0) : b.text);
     p->restore();
 }
 
@@ -3474,6 +3807,9 @@ void DiffView::mouseReleaseEvent(QMouseEvent *e) {
                 setMarkdownRendered(b->hunk == 1);
             } else if (b->action == ViewedButton) {
                 emit viewedToggled(b->path, m_viewed.value(b->path) != Viewed);
+            } else if (isExpandButton(b->action)) {
+                expandGap(b->path, b->hunk,
+                          b->action == ExpandUpButton ? ExpandUp : b->action == ExpandDownButton ? ExpandDown : ExpandAll);
             } else if (b->hunk >= 0) {
                 emit hunkActionRequested(b->path, b->hunk, b->action);
             } else {
