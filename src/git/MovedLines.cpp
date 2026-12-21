@@ -10,6 +10,7 @@ namespace {
 
 struct Line {
     int file, index;   // into DiffResult::files and its lines
+    int section;       // FileDiff::section of its file
     int change;        // the run of -/+ lines it is in (no context between them)
     QString text;      // without its mark
     QString key;       // `text` without indentation
@@ -37,7 +38,7 @@ void collect(const DiffResult &diff, QList<Line> *removed, QList<Line> *added) {
                 ++change;
                 continue;
             }
-            Line line{f, i, change, l.mid(1), l.mid(1).trimmed()};
+            Line line{f, i, fd.section, change, l.mid(1), l.mid(1).trimmed()};
             (mark == QLatin1Char('-') ? removed : added)->append(line);
         }
     }
@@ -53,9 +54,10 @@ int alnum(const QString &s) {
 bool follows(const Line &a, const Line &b) { return a.file == b.file && b.index == a.index + 1; }
 
 // Whether a removed and an added line may be the two ends of a move: the same text apart from
-// indentation, but not merely re-indented where they are.
+// indentation, but not merely re-indented where they are, and in the same section of the diff (a
+// stash's staged changes and its unstaged ones are two diffs).
 bool compatible(const Line &r, const Line &a) {
-    return r.key == a.key && (r.change != a.change || r.text == a.text);
+    return r.key == a.key && r.section == a.section && (r.change != a.change || r.text == a.text);
 }
 
 } // namespace

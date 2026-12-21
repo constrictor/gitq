@@ -25,6 +25,9 @@ class QTimer;
 namespace gitq {
 
 struct DiffLineInfo {
+    // The file's FileDiff::id(): its path, unless it is in more than one section of the diff
+    // (FileDiff::pathOfId() gives the path). The `path` arguments of DiffView's functions are ids
+    // too, and so are the paths it reports (files(), fileAtTop(), its signals).
     QString path;
     QChar kind;        // '+', '-', ' ' or null for non-content lines
     int oldLine = 0;   // 1-based, 0 if n/a
@@ -57,6 +60,8 @@ public:
                     const QList<Link> &parents, const QList<Link> &children, const QString &dateFormat);
     void showRangeHeader(const QString &text);
     void showNearby(const NearbyRefs &nearby, int maxRefs);
+    // A diff in sections (DiffResult::sections) has a heading before each section's files, and
+    // a chip naming the section on each file's header bar.
     void appendDiff(const DiffResult &diff);
     // Replaces the diff shown below the header (nothing if no diff was appended yet).
     void replaceDiff(const DiffResult &diff);
@@ -332,6 +337,7 @@ private:
         RenameStyle,  // a removed and an added line differing by a rename, folded; see m_renameRows
         BannerStyle,  // the banner naming the renames
         FoldStyle,    // a folded file's row, saying what it hides; see m_foldRows
+        SectionStyle, // the heading of a section of the diff (DiffResult::sections); see m_sectionRows
     };
     // A side-by-side row: the old side in the first m_splitWidth characters, the new side after
     // kSplitMiddle more. Kinds: '-' removed, '+' added, ' ' context, null for no line.
@@ -364,6 +370,13 @@ private:
         bool foldable = false, folded = false;   // the fold arrow
     };
     static QList<FileHeader::Chip> chipsOf(const FileDiff &f);
+    // A diff in sections: the chip naming the section of `f` on its header bar ("staged",
+    // "unstaged"; "untracked" for an untracked file), so that the sticky header says it too and
+    // a file in two sections is told apart at a glance.
+    QList<FileHeader::Chip> sectionChips(const FileDiff &f) const;
+    // A section's heading: its title, how many files and lines it changes ("no changes").
+    static QString sectionText(const DiffResult &diff, int section);
+    static QColor sectionBg();
     // Adds the lines of a file's diff before its first hunk that are shown: not the paths, nor what
     // the header bar's chips show, nor "Binary files differ" for images; a note if nothing at all
     // would be shown.
@@ -689,6 +702,7 @@ private:
     };
     QHash<QString, Fold> m_folds;           // folds set by the reader, by path
     QHash<int, QString> m_foldRows;         // block number of a folded file's row -> its path
+    QHash<int, int> m_sectionRows;          // block number of a section's heading -> the section
     QFrame *m_moveDiff = nullptr;           // showMoveDiff()'s popup and its view
     DiffView *m_moveDiffView = nullptr;
     QHash<int, int> m_mdRows;               // block number -> index into m_mdRowInfo

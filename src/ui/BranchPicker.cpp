@@ -158,6 +158,7 @@ QString BranchPicker::label() const {
     if (m_choice == headSpec()) return head;
     if (m_choice == branchesSpec()) return tr("All branches");
     if (m_choice == allSpec()) return tr("All refs");
+    if (m_choice == stashesSpec()) return tr("Stashes");
     for (const RefInfo &r : m_refs.refs)
         if (r.fullName == m_choice) return r.name;
     for (const char *prefix : {"refs/heads/", "refs/remotes/", "refs/tags/"})
@@ -170,10 +171,14 @@ void BranchPicker::updateChip() {
     if (m_choice == allSpec() || (m_choice.isEmpty() && !m_viewRevs.isEmpty())) g = Glyph::Ref;
     else if (m_choice.startsWith(QLatin1String("refs/remotes/"))) g = Glyph::Cloud;
     else if (m_choice.startsWith(QLatin1String("refs/tags/"))) g = Glyph::Tag;
+    else if (m_choice == stashesSpec()) g = Glyph::Stash;
     setIcon(glyphIcon(g));
     const QString text = label();
     setText(fontMetrics().elidedText(text, Qt::ElideMiddle, fontMetrics().averageCharWidth() * 28));
-    setToolTip(tr("Commits listed: %1\nClick to show another branch, all branches or a tag").arg(text));
+    if (m_choice == stashesSpec())
+        setToolTip(tr("The list shows the stashes instead of commits\nClick to show a branch's commits again"));
+    else
+        setToolTip(tr("Commits listed: %1\nClick to show another branch, all branches or a tag").arg(text));
 }
 
 void BranchPicker::fillList() {
@@ -211,6 +216,11 @@ void BranchPicker::fillList() {
     add(cur, viewRevs ? headSpec() : QString(), Glyph::Branch, cur);
     add(tr("All branches"), branchesSpec(), Glyph::Branch, tr("All branches"));
     add(tr("All refs"), allSpec(), Glyph::Ref, tr("All refs"));
+    // The stashes, when there are some (or they are shown).
+    if (m_refs.stashCount > 0 || current == stashesSpec()) {
+        const QString t = m_refs.stashCount > 0 ? tr("Stashes (%1)").arg(m_refs.stashCount) : tr("Stashes");
+        add(t, stashesSpec(), Glyph::Stash, tr("Stashes"));
+    }
 
     QList<RefInfo> groups[3];
     for (const RefInfo &r : m_refs.refs) {

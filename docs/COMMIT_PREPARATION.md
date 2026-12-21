@@ -212,6 +212,7 @@ applied, the user is told, and the diff refreshes.
   or submodules.
 - With an unborn branch (no commit yet), the local changes rows aren't shown, as in gitk. Stage with
   git, then commit from the Commit pane.
-- No stash, no conflict resolution, no partial commits of unstaged changes.
+- No creating, applying or dropping stashes (they can be viewed: *Stashes* in the branch chip), no
+  conflict resolution, no partial commits of unstaged changes.
 - Work tree edits are noticed on activation and after operations, not while gitq stays in the
   foreground.

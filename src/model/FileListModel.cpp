@@ -1,5 +1,7 @@
 #include "model/FileListModel.h"
 
+#include "git/DiffEngine.h"
+
 #include <QFont>
 #include <QMap>
 
@@ -9,11 +11,12 @@
 namespace gitq {
 
 struct FileListModel::Node {
-    enum Kind { Root, Comments, File, Folder, Submodule };
+    enum Kind { Root, Comments, File, Folder, Submodule, Section };
     Kind kind = Root;
     Entry e;
     QString name;     // NameRole
-    QString folder;   // folder nodes: the folder's full path
+    QString folder;   // folder and section nodes: the folder's full path (folderKey() with sections)
+    int section = -1; // a list with sections: the section the node is in
     Node *parent = nullptr;
     int row = 0;
     std::vector<std::unique_ptr<Node>> children;
@@ -28,6 +31,8 @@ struct FileListModel::Node {
 FileListModel::FileListModel(QObject *parent) : QAbstractItemModel(parent), m_root(std::make_unique<Node>()) {}
 
 FileListModel::~FileListModel() = default;
+
+QString FileListModel::folderKey(int section, const QString &folder) { return FileDiff::sectionKey(section, folder); }
 
 void FileListModel::setEntries(const QList<Entry> &entries, bool withComments) {
     m_files = entries;
@@ -61,31 +66,50 @@ void FileListModel::rebuild() {
         n->kind = e.submodule ? Node::Submodule : Node::File;
         n->e = e;
         nodes.append(n);
-        if (e.submodule) subs.insert(e.path, n);
+        if (e.submodule) subs.insert(FileDiff::sectionKey(e.section, FileDiff::pathOfId(e.path)), n);   // by section and path
     }
-    QList<Node *> containers{m_root.get()};
+    // The top containers: the root, or with sections a node for each section (in their order).
+    QHash<int, Node *> sections;
+    for (Node *n : std::as_const(nodes)) {
+        n->section = n->e.section;
+        if (n->e.section < 0 || sections.contains(n->e.section)) continue;
+        auto *sn = m_root->add(new Node);
+        sn->kind = Node::Section;
+        sn->section = n->e.section;
+        sn->name = n->e.sectionTitle;
+        sn->folder = folderKey(n->e.section, QString());
+        sections.insert(n->e.section, sn);
+    }
+    QList<Node *> containers;
+    if (sections.isEmpty()) containers.append(m_root.get());
+    for (const auto &c : m_root->children)
+        if (c->kind == Node::Section) containers.append(c.get());
     QHash<Node *, QList<Node *>> members;
     for (Node *n : std::as_const(nodes)) {
-        Node *c = m_root.get();
-        if (!n->e.inSubmodule.isEmpty() && n->e.inSubmodule != n->e.path) c = subs.value(n->e.inSubmodule, c);
+        Node *c = sections.value(n->e.section, m_root.get());
+        if (!n->e.inSubmodule.isEmpty() && n->e.inSubmodule != FileDiff::pathOfId(n->e.path))
+            c = subs.value(FileDiff::sectionKey(n->section, n->e.inSubmodule), c);
         members[c].append(n);
         if (n->kind == Node::Submodule) containers.append(n);
     }
 
     for (Node *c : std::as_const(containers)) {
-        const QString prefix = c == m_root.get() ? QString() : c->e.path + QLatin1Char('/');
+        const bool top = c == m_root.get() || c->kind == Node::Section;
+        const QString prefix = top ? QString() : FileDiff::pathOfId(c->e.path) + QLatin1Char('/');
         auto rel = [&](const QString &p) { return p.startsWith(prefix) ? p.mid(prefix.size()) : p; };
+        // A folder's FolderPathRole: its path, qualified by its section in a list with sections.
+        auto folderPath = [&](const QString &folder) { return c->section < 0 ? folder : folderKey(c->section, folder); };
         const QList<Node *> list = members.value(c);
         if (m_mode == Flat) {
             for (Node *n : list) {
-                n->name = rel(n->e.path);
+                n->name = rel(FileDiff::pathOfId(n->e.path));
                 c->add(n);
             }
         } else if (m_mode == Grouped) {
             // Files at the top first, then a node per folder (sorted) with the files directly in it.
             QMap<QString, QList<Node *>> folders;
             for (Node *n : list) {
-                const QString r = rel(n->e.path);
+                const QString r = rel(FileDiff::pathOfId(n->e.path));
                 const int slash = int(r.lastIndexOf(QLatin1Char('/')));
                 n->name = r.mid(slash + 1);
                 if (slash < 0) c->add(n);
@@ -94,7 +118,8 @@ void FileListModel::rebuild() {
             for (auto it = folders.cbegin(); it != folders.cend(); ++it) {
                 auto *f = c->add(new Node);
                 f->kind = Node::Folder;
-                f->folder = prefix + it.key();
+                f->section = c->section;
+                f->folder = folderPath(prefix + it.key());
                 f->name = it.key() + QLatin1Char('/');
                 for (Node *n : it.value()) f->add(n);
             }
@@ -108,13 +133,14 @@ void FileListModel::rebuild() {
                 Node *parent = dirNode(slash < 0 ? QString() : d.left(slash));
                 auto *f = parent->add(new Node);
                 f->kind = Node::Folder;
-                f->folder = prefix + d;
+                f->section = c->section;
+                f->folder = folderPath(prefix + d);
                 f->name = d.mid(slash + 1);
                 dirs.insert(d, f);
                 return f;
             };
             for (Node *n : list) {
-                const QString r = rel(n->e.path);
+                const QString r = rel(FileDiff::pathOfId(n->e.path));
                 const int slash = int(r.lastIndexOf(QLatin1Char('/')));
                 n->name = r.mid(slash + 1);
                 dirNode(slash < 0 ? QString() : r.left(slash))->add(n);
@@ -126,23 +152,26 @@ void FileListModel::rebuild() {
     std::function<void(Node *)> finish = [&](Node *p) {
         if (m_mode == Tree) {
             std::stable_sort(p->children.begin(), p->children.end(), [](const auto &a, const auto &b) {
-                // "Comments" first, then folders, then files.
-                auto rank = [](const Node &n) { return n.kind == Node::Comments ? 0 : n.kind == Node::Folder ? 1 : 2; };
+                // "Comments" first, then the sections in their order, then folders, then files.
+                auto rank = [](const Node &n) {
+                    return n.kind == Node::Comments ? 0 : n.kind == Node::Section ? 1 : n.kind == Node::Folder ? 2 : 3;
+                };
                 if (rank(*a) != rank(*b)) return rank(*a) < rank(*b);
+                if (a->kind == Node::Section) return false;
                 return a->name.compare(b->name, Qt::CaseInsensitive) < 0;
             });
         }
         for (int i = 0; i < int(p->children.size()); ++i) {
             Node *n = p->children[i].get();
             n->row = i;
-            if (n->kind == Node::Folder) m_byFolder.insert(n->folder, n);
+            if (n->kind == Node::Folder || n->kind == Node::Section) m_byFolder.insert(n->folder, n);
             else if (n->kind == Node::File || n->kind == Node::Submodule) m_byPath.insert(n->e.path, n);
             finish(n);
         }
         // A folder's line counts are its files' and subfolders' together. A submodule's files count
         // for the submodule, not for the folder holding it, and binary files have no lines: a folder
         // with no file counted (only binary files, or the full tree's files) has none.
-        if (p->kind != Node::Folder) return;
+        if (p->kind != Node::Folder && p->kind != Node::Section) return;
         int added = 0, removed = 0;
         bool counted = false;
         for (const auto &c : p->children) {
@@ -242,23 +271,28 @@ QVariant FileListModel::data(const QModelIndex &idx, int role) const {
     if (!idx.isValid()) return {};
     const Node *n = nodeOf(idx);
     const Entry &e = n->e;
-    const bool folder = n->kind == Node::Folder;
+    const bool section = n->kind == Node::Section;
+    const bool folder = n->kind == Node::Folder || section;
+    const QString path = FileDiff::pathOfId(e.path);   // the file's, as shown
     switch (role) {
     case Qt::DisplayRole:
-        if (folder) return n->folder;
-        return n->kind == Node::Comments ? tr("Comments") : e.path;
+        if (section) return n->name;
+        if (folder) return FileDiff::pathOfId(n->folder);
+        return n->kind == Node::Comments ? tr("Comments") : path;
     case NameRole: return n->name;
     case Qt::ToolTipRole:
-        if (folder) return n->folder;
+        if (section) return n->name;
+        if (folder) return FileDiff::pathOfId(n->folder);
         if (m_reviewing && n->kind == Node::File) {
             const int v = m_viewed.value(e.path, 0);
-            if (v == 1) return tr("%1\nViewed").arg(e.path);
-            if (v == 2) return tr("%1\nChanged since you viewed it").arg(e.path);
+            if (v == 1) return tr("%1\nViewed").arg(path);
+            if (v == 2) return tr("%1\nChanged since you viewed it").arg(path);
         }
-        return e.path;
+        return path;
     case PathRole: return e.path;
     case IsCommentsRole: return n->kind == Node::Comments;
     case IsFolderRole: return folder;
+    case IsSectionRole: return section;
     case IsSubmoduleRole: return n->kind == Node::Submodule;
     case ExpandableRole: return n->kind == Node::Submodule && e.expandable;
     case FolderPathRole: return n->folder;

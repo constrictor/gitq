@@ -135,6 +135,31 @@ private slots:
         QVERIFY(!ours.contains("a.c:-5"));   // the blank line after it: removed, not moved
     }
 
+    void notAcrossSections() {
+        // A stash: a function removed from a.c in what was staged and added to b.c in what wasn't
+        // is no move; one moved from c.c to d.c in the unstaged changes is.
+        test::TestRepo r;
+        r.commit("a", {{"a.c", kFirst + "\n" + kSecond}, {"b.c", "int z;\n"}, {"c.c", kThird}, {"d.c", "int d;\n"}});
+        r.write("a.c", kSecond);
+        r.git({"add", "a.c"});
+        r.write("b.c", "int z;\n" + kFirst);
+        r.write("c.c", "");
+        r.write("d.c", "int d;\n" + kThird);
+        r.git({"stash", "-q"});
+        Repository repo = r.open();
+        const Oid stash = Oid::fromHex(r.rev("stash@{0}"));
+        const DiffResult d = DiffEngine::diffStash(repo, stash, DiffOptions());
+        QVERIFY2(d.error.isEmpty(), qPrintable(d.error));
+        const QList<MovedBlock> moves = MovedLines::find(d);
+        QCOMPARE(moves.size(), 1);
+        QCOMPARE(d.files[moves[0].oldFile].path(), QStringLiteral("c.c"));
+        QCOMPARE(d.files[moves[0].newFile].path(), QStringLiteral("d.c"));
+        QCOMPARE(d.files[moves[0].oldFile].section, DiffEngine::kUnstagedSection);
+        QCOMPARE(d.files[moves[0].newFile].section, DiffEngine::kUnstagedSection);
+        // From the base to the stashed work tree in one diff, both are moves.
+        QCOMPARE(MovedLines::find(DiffEngine::diffBetween(repo, Oid::fromHex(r.rev("stash@{0}^1")), stash, DiffOptions())).size(), 2);
+    }
+
     void reorderedWithinAFile() {
         test::TestRepo r;
         r.commit("a", {{"f.c", kFirst + "\n" + kSecond + "\n" + kThird}});

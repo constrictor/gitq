@@ -156,15 +156,19 @@ void FileListDelegate::paint(QPainter *p, const QStyleOptionViewItem &optIn, con
     }
     const QString name = idx.data(FileListModel::NameRole).toString();
     if (idx.data(FileListModel::IsFolderRole).toBool()) {
-        const double s = fm.height() * 0.9;
-        drawGlyph(p, Glyph::Folder, QRectF(x, cy - s / 2, s, s), dim);
-        x += s + 6;
+        // A section of the diff: its title in the text colour, without the folder glyph.
+        const bool section = idx.data(FileListModel::IsSectionRole).toBool();
+        if (!section) {
+            const double s = fm.height() * 0.9;
+            drawGlyph(p, Glyph::Folder, QRectF(x, cy - s / 2, s, s), dim);
+            x += s + 6;
+        }
         right = paintButton(p, opt, idx, fg, bg, right);
         right = paintCounts(p, opt, idx, fg, dim, right);
         QFont bold = opt.font;
         bold.setBold(true);
         p->setFont(bold);
-        p->setPen(dim);
+        p->setPen(section ? fg : dim);
         p->drawText(QRectF(x, r.top(), right - x, r.height()), Qt::AlignVCenter,
                     QFontMetricsF(bold).elidedText(name, Qt::ElideLeft, right - x));
         p->restore();

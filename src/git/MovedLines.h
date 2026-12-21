@@ -24,7 +24,8 @@ namespace MovedLines {
 // when its lines are the same in both places apart from indentation and they hold at least
 // `minAlnum` letters and digits (git's threshold, so that a lone "}" doesn't count). Lines that
 // only changed their indentation where they are (the removed and added runs of one change) are
-// not moves. Huge diffs (hundreds of thousands of changed lines) are not searched.
+// not moves. In a diff in sections (a stash's staged and unstaged changes) runs move only within
+// a section. Huge diffs (hundreds of thousands of changed lines) are not searched.
 // Unless `exactOnly`, such a run also takes in the lines around it that were edited as they moved
 // (which git doesn't): up to kMaxGap lines changed, added or removed before more of the same lines,
 // and at either end, lines similar to each other (half of their text the same, a renamed function's

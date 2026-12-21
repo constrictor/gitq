@@ -911,6 +911,76 @@ DiffResult DiffEngine::diffBetween(const Repository &repo, const Oid &from, cons
     return diffBetweenImpl(repo, from, to, o, 0);
 }
 
+DiffResult DiffEngine::diffStash(const Repository &repo, const Oid &stash, const DiffOptions &o) {
+    CommitPtr c = repo.lookupCommit(stash);
+    if (!c) return {{}, {}, QStringLiteral("stash %1 not found").arg(stash.hex())};
+    const unsigned np = git_commit_parentcount(c.get());
+    if (np < 2) return {{}, {}, QStringLiteral("%1 is not a stash").arg(stash.shortHex(10))};
+    const Oid base(git_commit_parent_id(c.get(), 0)), index(git_commit_parent_id(c.get(), 1));
+
+    DiffResult r;
+    r.context = qMax(0, o.context);
+    r.sections = {{QStringLiteral("Staged"), QStringLiteral("staged"),
+                   QStringLiteral("Staged when it was stashed: in the stash's index commit")},
+                  {QStringLiteral("Unstaged and untracked"), QStringLiteral("unstaged"),
+                   QStringLiteral("Changed in the work tree but not staged when it was stashed")}};
+    QStringList errors;
+    // Appends `part` to `r` as section `section`, its submodule entries after the ones there.
+    auto append = [&](DiffResult &&part, int section) {
+        if (!part.error.isEmpty()) errors << part.error;
+        const int offset = int(r.submodules.size());
+        for (SubmoduleChange &s : part.submodules) r.submodules.append(std::move(s));
+        for (FileDiff &f : part.files) {
+            f.section = section;
+            if (f.submodule >= 0) f.submodule += offset;
+            r.files.append(std::move(f));
+        }
+    };
+    append(diffBetween(repo, base, index, o), kStagedSection);
+
+    DiffResult unstaged = diffBetween(repo, index, stash, o);
+    if (np >= 3) {
+        // The untracked files: a commit of their own, with no parent.
+        DiffResult untracked = diffBetween(repo, Oid::emptyTreeId(), Oid(git_commit_parent_id(c.get(), 2)), o);
+        for (FileDiff &f : untracked.files)
+            if (f.status == QLatin1Char('A')) f.status = QLatin1Char('?');
+        if (!untracked.error.isEmpty()) unstaged.error += (unstaged.error.isEmpty() ? QString() : QStringLiteral("; ")) + untracked.error;
+        // In path order with the tracked files, as the local changes row lists them. The
+        // submodule entries of the untracked part (none, unless a repository was stashed as
+        // untracked content) go after the tracked part's.
+        const int offset = int(unstaged.submodules.size());
+        for (SubmoduleChange &s : untracked.submodules) unstaged.submodules.append(std::move(s));
+        QList<FileDiff> merged;
+        merged.reserve(unstaged.files.size() + untracked.files.size());
+        int i = 0, k = 0;
+        while (i < unstaged.files.size() || k < untracked.files.size()) {
+            // A submodule's files follow its entry: keep them together.
+            const bool takeTracked =
+                k >= untracked.files.size() ||
+                (i < unstaged.files.size() &&
+                 (!unstaged.files[i].inSubmodule.isEmpty() || unstaged.files[i].path() <= untracked.files[k].path()));
+            if (takeTracked) {
+                merged.append(std::move(unstaged.files[i++]));
+            } else {
+                FileDiff f = std::move(untracked.files[k++]);
+                if (f.submodule >= 0) f.submodule += offset;
+                merged.append(std::move(f));
+            }
+        }
+        unstaged.files = std::move(merged);
+    }
+    append(std::move(unstaged), kUnstagedSection);
+
+    // A file already in an earlier section gets a key of its own.
+    QSet<QString> seen;
+    for (FileDiff &f : r.files) {
+        if (f.section == kStagedSection) seen.insert(f.path());
+        else if (seen.contains(f.path())) f.key = FileDiff::sectionKey(f.section, f.path());
+    }
+    r.error = errors.join(QStringLiteral("; "));
+    return r;
+}
+
 const SubmoduleChange *DiffResult::submoduleFor(const QString &path) const {
     const SubmoduleChange *best = nullptr;
     for (const SubmoduleChange &s : submodules) {
