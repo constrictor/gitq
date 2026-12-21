@@ -44,6 +44,7 @@ add_library(gitq_core STATIC
   src/git/RangeDiff.h src/git/RangeDiff.cpp
   src/git/MovedLines.h src/git/MovedLines.cpp
   src/git/Review.h src/git/Review.cpp
+  src/git/Stashes.h src/git/Stashes.cpp
   src/graph/GraphLayout.h src/graph/GraphLayout.cpp
   src/model/CommitModel.h src/model/CommitModel.cpp
   src/model/FileListModel.h src/model/FileListModel.cpp

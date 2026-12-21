@@ -39,6 +39,7 @@ Glyph glyphFor(RefInfo::Kind k) {
     case RefInfo::LocalBranch: return Glyph::Branch;
     case RefInfo::RemoteBranch: return Glyph::Cloud;
     case RefInfo::Tag: return Glyph::Tag;
+    case RefInfo::Stash: return Glyph::Stash;
     case RefInfo::Other: break;
     }
     return Glyph::Ref;
@@ -50,7 +51,8 @@ QColor bgFor(RefInfo::Kind k) {
     case RefInfo::LocalBranch: return st.headBgColor;
     case RefInfo::RemoteBranch: return st.remoteBgColor;
     case RefInfo::Tag: return st.tagBgColor;
-    case RefInfo::Other: break;
+    case RefInfo::Other:
+    case RefInfo::Stash: break;
     }
     return st.otherRefBgColor;
 }

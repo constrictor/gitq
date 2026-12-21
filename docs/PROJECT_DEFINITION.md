@@ -52,7 +52,8 @@ gitq fills the gap with a fast, focused history browser that:
 
 ## 4. Non-goals
 
-- Line-level (partial hunk) staging, stashing, and editing files in the work tree.
+- Line-level (partial hunk) staging, creating, applying or dropping stashes, and editing files in
+  the work tree.
 - Network operations: fetch, pull, push, remote management.
 - Merge/rebase conflict resolution UI; conflicted operations are left for the user to finish with
   git.
@@ -87,6 +88,11 @@ gitq fills the gap with a fast, focused history browser that:
   expression (the find bar's "commit id" mode); back/forward navigation history.
 - Selecting a continuous range of rows (Shift+click, drag) shows the combined diff of those commits
   (oldest one's parent to newest one).
+- Stashes, chosen in the branch chip in place of the commits: one row per `stash@{n}`, newest first.
+  A stash's diff comes in two sections with headings, *Staged* (base → index commit) and *Unstaged
+  and untracked* (index commit → stashed work tree, plus the untracked-files commit); a file in both
+  is two entries, each with its own fold and shown lines, and the file list has a node per section.
+  Viewing only; the list follows stashes made or dropped outside gitq.
 
 ### 6.3 Commit details and diff
 

@@ -32,7 +32,9 @@ struct CommitInfo {
 using CommitPtrList = QList<QSharedPointer<CommitInfo>>;
 
 struct RefInfo {
-    enum Kind { LocalBranch, RemoteBranch, Tag, Other };
+    // Stash: not a ref but the label of a stash in the list of stashes ("stash@{0}"; fullName is
+    // the same).
+    enum Kind { LocalBranch, RemoteBranch, Tag, Other, Stash };
     Kind kind = Other;
     QString fullName;   // refs/heads/master
     QString name;       // master, origin/master, v1.0

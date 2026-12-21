@@ -137,7 +137,7 @@ RefSet Repository::loadRefs() const {
             info.kind = RefInfo::Tag;
             info.name = info.fullName.mid(10);
         } else if (info.fullName.startsWith(QLatin1String("refs/stash"))) {
-            continue;
+            continue;   // not a label: the stashes are a list of their own (stash() below, Stashes::list())
         } else {
             info.kind = RefInfo::Other;
             info.name = info.fullName.startsWith(QLatin1String("refs/")) ? info.fullName.mid(5) : info.fullName;
@@ -161,7 +161,26 @@ RefSet Repository::loadRefs() const {
     }
 
     set.head = head(&set.headBranch);
+    set.stash = stash(&set.stashCount);
     return set;
+}
+
+Oid Repository::stash(int *count) const {
+    if (count) *count = 0;
+    git_oid id;
+    if (git_reference_name_to_id(&id, m_repo.get(), "refs/stash") < 0) {
+        git_error_clear();
+        return {};
+    }
+    if (count) {
+        git_reflog *log = nullptr;
+        if (git_reflog_read(&log, m_repo.get(), "refs/stash") == 0) {
+            *count = int(git_reflog_entrycount(log));
+            git_reflog_free(log);
+        }
+        git_error_clear();
+    }
+    return Oid(id);
 }
 
 Oid Repository::head(QString *branch) const {

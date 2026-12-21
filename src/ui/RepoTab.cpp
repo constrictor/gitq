@@ -140,12 +140,22 @@ RepoTab::RepoTab(Repository repo, const QStringList &args, const QString &prefix
         m_gitWatcher = new QFileSystemWatcher(this);
         const QString gitDir = QDir(m_repoPath).absolutePath();
         m_gitWatcher->addPaths({gitDir, QDir(gitDir).filePath(QStringLiteral("index")), QDir(gitDir).filePath(QStringLiteral("HEAD"))});
-        auto changed = [this, gitDir] {
+        // The folders of refs/stash and of its reflog: git stash drop and clear write only there
+        // (a branch's ref and reflog are in folders below them).
+        auto watchStash = [this, gitDir] {
+            for (const QString &d : {QStringLiteral("refs"), QStringLiteral("logs/refs")}) {
+                const QString path = QDir(gitDir).filePath(d);
+                if (!m_gitWatcher->directories().contains(path) && QFileInfo(path).isDir()) m_gitWatcher->addPath(path);
+            }
+        };
+        watchStash();
+        auto changed = [this, gitDir, watchStash] {
             // Files replaced by renaming (index.lock -> index) drop out of the watch: watch them again.
             for (const QString &f : {QStringLiteral("index"), QStringLiteral("HEAD")}) {
                 const QString path = QDir(gitDir).filePath(f);
                 if (!m_gitWatcher->files().contains(path) && QFile::exists(path)) m_gitWatcher->addPath(path);
             }
+            watchStash();   // logs/refs appears with the first reflog
             if (m_activated) m_refreshTimer->start();
         };
         connect(m_gitWatcher, &QFileSystemWatcher::directoryChanged, this, changed);
@@ -626,9 +636,7 @@ void RepoTab::buildUi() {
         if (on && !m_onlyFiles.isEmpty()) m_diff->scrollToFile(m_onlyFiles.first());
     });
     connect(m_files, &QTreeView::customContextMenuRequested, this, &RepoTab::fileMenu);
-    connect(m_diff, &DiffView::commitLinkActivated, this, [this](const Oid &id) {
-        if (!selectCommit(id)) emit statusMessage(tr("Commit %1 is not in the current view").arg(id.shortHex(10)), 5000);
-    });
+    connect(m_diff, &DiffView::commitLinkActivated, this, &RepoTab::followCommitLink);
     connect(m_diff, &DiffView::submoduleOpenRequested, this, &RepoTab::openSubmodule);
     connect(m_diff, &DiffView::fileAtTopChanged, this, &RepoTab::followDiffTop);
     // The unchanged lines between hunks come from the files' versions, read when first wanted.
@@ -790,6 +798,7 @@ LogOptions RepoTab::currentOptions(QString *error, QString *viewRevisions) {
         o.refGlobs.clear();
         if (m_branch == BranchPicker::allSpec()) o.all = true;
         else if (m_branch == BranchPicker::branchesSpec()) o.branchGlobs << QStringLiteral("*");
+        else if (m_branch == BranchPicker::stashesSpec()) o.stashes = true;
         else o.revisions << m_branch;
     }
     for (const ExtraTip &t : std::as_const(m_extraTips)) o.extraTips << t.id;
@@ -802,6 +811,7 @@ void RepoTab::startLoad(bool keepSelection) {
     m_activated = true;
     m_refs = m_repo.loadRefs();
     dropMissingBranch();
+    m_stashes = showingStashes() ? Stashes::list(m_repo) : QList<StashEntry>();
     QString err, viewRevs;
     m_opts = currentOptions(&err, &viewRevs);
     if (!err.isEmpty()) emit statusMessage(err, 10000);
@@ -816,8 +826,8 @@ void RepoTab::startLoad(bool keepSelection) {
     m_pendingSelect.reset();
     if (keepSelection && m_hasSelection) m_pendingSelect = m_selected;
     m_reloadKeep.reset();
-    // Otherwise the tip of the branch or tag chosen, else HEAD.
-    Oid tip = m_refs.head;
+    // Otherwise the tip of the branch or tag chosen, else HEAD; the newest stash.
+    Oid tip = showingStashes() ? m_refs.stash : m_refs.head;
     for (const RefInfo &r : std::as_const(m_refs.refs))
         if (r.fullName == m_branch) tip = r.commit;
     if (keepSelection && m_hasSelection) m_reloadKeep = ReloadKeep{diffKey(), diffPlace(), saveFileSelection()};
@@ -887,8 +897,12 @@ void RepoTab::onLoadFinished(const QString &error) {
 }
 
 void RepoTab::rereadRefs() {
+    const Oid stash = m_refs.stash;
+    const int stashCount = m_refs.stashCount;
     m_refs = m_repo.loadRefs();
     if (dropMissingBranch()) return startLoad(false);   // the branch shown was removed
+    // The stashes shown changed (git stash, pop, drop): listed again.
+    if (showingStashes() && (m_refs.stash != stash || m_refs.stashCount != stashCount)) return startLoad(true);
     m_branchPicker->setRefs(m_refs);
     m_model->setRefs(modelRefs(), Settings::instance().hideRemotes);
     m_list->viewport()->update();
@@ -899,6 +913,18 @@ void RepoTab::rereadRefs() {
 
 RefSet RepoTab::modelRefs() const {
     RefSet set = m_refs;
+    if (showingStashes()) {
+        // Each stash's row is labelled with its name; the branches aren't among the rows.
+        for (const StashEntry &e : m_stashes) {
+            RefInfo r;
+            r.kind = RefInfo::Stash;
+            r.name = r.fullName = e.selector();
+            r.target = r.commit = e.id;
+            set.refs.append(r);
+            set.byCommit.insert(e.id, int(set.refs.size() - 1));
+        }
+        return set;
+    }
     for (const ExtraTip &t : m_extraTips) {
         // A label of its own (no full name: not a ref).
         RefInfo r;
@@ -912,6 +938,18 @@ RefSet RepoTab::modelRefs() const {
 }
 
 bool RepoTab::dropMissingBranch() {
+    if (showingStashes()) {
+        if (m_refs.stashCount > 0) return false;
+        // No stashes any more: the commits the list showed before them, if they are still there.
+        m_branch = m_branchBeforeStashes;
+        m_branchBeforeStashes.clear();
+        if (m_branch.startsWith(QLatin1String("refs/")) &&
+            std::none_of(m_refs.refs.cbegin(), m_refs.refs.cend(), [this](const RefInfo &r) { return r.fullName == m_branch; }))
+            m_branch.clear();
+        emit statusMessage(tr("There are no stashes any more: the list shows the commits again"), 10000);
+        emit branchChanged();
+        return true;
+    }
     if (!m_branch.startsWith(QLatin1String("refs/"))) return false;
     for (const RefInfo &r : std::as_const(m_refs.refs))
         if (r.fullName == m_branch) return false;
@@ -925,6 +963,7 @@ bool RepoTab::dropMissingBranch() {
 }
 
 bool RepoTab::choiceShowsLocalChanges() const {
+    if (showingStashes()) return false;   // stashes, not commits
     // The view's revisions, HEAD, all branches or all refs: wherever HEAD is among the commits
     // (LogLoader decides).
     if (!m_branch.startsWith(QLatin1String("refs/"))) return true;
@@ -934,6 +973,7 @@ bool RepoTab::choiceShowsLocalChanges() const {
 void RepoTab::chooseBranch(const QString &spec) {
     m_branchPicker->setChoice(spec);
     if (spec == m_branch) return;
+    if (spec == BranchPicker::stashesSpec()) m_branchBeforeStashes = m_branch;
     m_branch = spec;
     m_extraTips.clear();
     emit branchChanged();
@@ -943,6 +983,7 @@ void RepoTab::chooseBranch(const QString &spec) {
 
 void RepoTab::setBranch(const QString &spec) {
     if (spec == m_branch) return;
+    if (spec == BranchPicker::stashesSpec()) m_branchBeforeStashes = m_branch;
     m_branch = spec;
     m_extraTips.clear();
     m_branchPicker->setChoice(spec);
@@ -1038,6 +1079,14 @@ void RepoTab::showCommitRange(int top, int bottom) {
     const CommitInfo *newest = m_model->commitAt(top);
     const CommitInfo *oldest = m_model->commitAt(bottom);
     if (!newest || !oldest) return;
+    if (const StashEntry *older = stashOf(oldest->id), *newer = stashOf(newest->id); older && newer) {
+        // Two stashes: what changed from the older one's work tree to the newer one's.
+        if (m_rangeDiff && m_rangeValid && m_diffFrom == older->id && m_diffTo == newer->id) return;
+        showRangeDiff(older->id, newer->id,
+                      tr("Diff from %1  %2\n       to %3  %4\nThe stashed work trees; untracked files are left out")
+                          .arg(older->selector(), older->message, newer->selector(), newer->message));
+        return;
+    }
     // The real first parent, as the diff of a single commit uses (the list's may be rewritten);
     // the local changes rows have their parent in the list only. The empty tree for a root commit
     // (or the index row of an unborn branch, whose parent is null).
@@ -1089,8 +1138,7 @@ void RepoTab::showCommit(const Oid &id) {
     m_backBtn->setEnabled(m_historyIndex > 0);
     m_fwdBtn->setEnabled(m_historyIndex + 1 < m_history.size());
 
-    QList<DiffView::Link> parents, children;
-    for (const Oid &p : c->parents) parents.append({p, headlineOf(p)});
+    QList<DiffView::Link> parents = parentLinks(*c), children;
     for (const Oid &ch : m_model->childrenOf(id)) children.append({ch, headlineOf(ch)});
     m_diff->setShowMessage(!onlySelectedActive());
     {
@@ -1101,7 +1149,7 @@ void RepoTab::showCommit(const Oid &id) {
 
     // Nearby refs in the background.
     if (m_nearbyCancel) m_nearbyCancel->store(true);
-    if (Settings::instance().showNearTags && !id.isPseudo()) {
+    if (Settings::instance().showNearTags && !id.isPseudo() && !stashOf(id)) {
         m_nearbyCancel = std::make_shared<std::atomic<bool>>(false);
         auto cancel = m_nearbyCancel;
         QString path = m_repoPath;
@@ -1172,13 +1220,16 @@ void RepoTab::startDiff() {
     const DiffOptions opts = diffOptions();
     const bool range = m_rangeDiff;
     const Oid from = m_diffFrom, to = m_rangeDiff ? m_diffTo : m_selected;
+    const bool stash = !range && stashOf(to);
     const bool tree = m_fullTreeMode->isChecked();
     m_diffWatcher.setFuture(QtConcurrent::run([=] {
         DiffJob job;
         job.seq = seq;
         try {
             Repository repo = Repository::open(path);
-            job.diff = range ? DiffEngine::diffBetween(repo, from, to, opts) : DiffEngine::diffCommit(repo, to, opts);
+            job.diff = range   ? DiffEngine::diffBetween(repo, from, to, opts)
+                       : stash ? DiffEngine::diffStash(repo, to, opts)
+                               : DiffEngine::diffCommit(repo, to, opts);
             if (tree) job.tree = DiffEngine::treeFiles(repo, to, opts.submodules != DiffOptions::SubmoduleSummary);
         } catch (const GitError &e) {
             job.diff.error = e.message();
@@ -1195,9 +1246,9 @@ void RepoTab::onDiffReady() {
     if (job.seq == m_quietDiffSeq && !m_fullTreeMode->isChecked()) {
         // A refresh of the local changes shown: nothing to do if they are the same.
         auto same = [](const DiffResult &a, const DiffResult &b) {
-            if (a.files.size() != b.files.size() || a.error != b.error) return false;
+            if (a.files.size() != b.files.size() || a.error != b.error || a.sections != b.sections) return false;
             for (int i = 0; i < a.files.size(); ++i)
-                if (a.files[i].path() != b.files[i].path() || a.files[i].status != b.files[i].status ||
+                if (a.files[i].id() != b.files[i].id() || a.files[i].status != b.files[i].status ||
                     a.files[i].lines != b.files[i].lines)
                     return false;
             return true;
@@ -1278,8 +1329,7 @@ void RepoTab::showDiffHeader() {
     if (m_rangeDiff) {
         m_diff->showRangeHeader(m_rangeHeader);
     } else if (const CommitInfo *c = m_model->commitAt(m_model->rowOf(m_selected))) {
-        QList<DiffView::Link> parents, children;
-        for (const Oid &p : c->parents) parents.append({p, headlineOf(p)});
+        QList<DiffView::Link> parents = parentLinks(*c), children;
         for (const Oid &ch : m_model->childrenOf(m_selected)) children.append({ch, headlineOf(ch)});
         m_diff->setShowMessage(!onlySelectedActive());
         m_diff->showHeader(*c, m_model->refsFor(m_selected), m_refs.headBranch, parents, children,
@@ -1310,7 +1360,7 @@ QString RepoTab::diffKey() const {
 DiffResult RepoTab::onlySelectedDiff(const DiffResult &diff, bool *switched) {
     if (!onlySelectedActive() || m_onlyFiles.isEmpty()) return diff;
     QStringList paths;
-    for (const FileDiff &f : diff.files) paths << f.path();
+    for (const FileDiff &f : diff.files) paths << f.id();
     QStringList show;
     for (const QString &p : paths)
         if (m_onlyFiles.contains(p)) show << p;
@@ -1337,7 +1387,7 @@ DiffResult RepoTab::onlySelectedDiff(const DiffResult &diff, bool *switched) {
     DiffResult out = diff;
     out.files.clear();
     for (const FileDiff &f : diff.files)
-        if (show.contains(f.path())) out.files.append(f);
+        if (show.contains(f.id())) out.files.append(f);
     return out;
 }
 
@@ -1411,7 +1461,11 @@ void RepoTab::fillFileList() {
     QList<FileListModel::Entry> entries;
     for (const FileDiff &f : m_lastDiff.files) {
         FileListModel::Entry e;
-        e.path = f.path();
+        e.path = f.id();
+        if (!m_lastDiff.sections.isEmpty()) {
+            e.section = f.section;
+            e.sectionTitle = m_lastDiff.sections.value(f.section).title;
+        }
         e.status = f.status;
         e.binary = f.binary;
         e.inSubmodule = f.inSubmodule;
@@ -1436,7 +1490,7 @@ void RepoTab::fillFileList() {
     if (m_findSpec.type == FindSpec::TouchingPaths && !m_findSpec.text.isEmpty()) {
         PathFilter pf(m_repo.raw(), m_findSpec.text.split(QLatin1Char(' '), Qt::SkipEmptyParts));
         for (const auto &e : entries)
-            if (pf.matchesPath(e.path)) hl.insert(e.path);
+            if (pf.matchesPath(FileDiff::pathOfId(e.path))) hl.insert(e.path);
     }
     m_fileModel->setHighlightedPaths(hl);
 }
@@ -1612,7 +1666,7 @@ void RepoTab::restoreFileSelection(const FileSelection &s) {
 QStringList RepoTab::inDiffOrder(const QStringList &paths) const {
     QStringList out;
     for (const FileDiff &f : m_lastDiff.files)
-        if (paths.contains(f.path())) out << f.path();
+        if (paths.contains(f.id())) out << f.id();
     for (const QString &p : paths)
         if (!out.contains(p)) out << p;
     return out;
@@ -1844,6 +1898,7 @@ void RepoTab::deleteView() {
 void RepoTab::rowMenu(int row, const QPoint &pos) {
     const CommitInfo *c = m_model->commitAt(row);
     if (!c) return;
+    if (const StashEntry *s = stashOf(c->id)) return stashMenu(*s, pos);
     const Oid id = c->id;
     const bool hasSel = m_hasSelection;
     const Oid sel = m_selected;
@@ -1894,6 +1949,10 @@ void RepoTab::rowMenu(int row, const QPoint &pos) {
 }
 
 void RepoTab::refMenu(int, const RefInfo &ref, const QPoint &pos) {
+    if (ref.kind == RefInfo::Stash) {
+        if (const StashEntry *s = stashOf(ref.commit)) stashMenu(*s, pos);
+        return;
+    }
     QMenu menu(this);
     if (ref.fullName.isEmpty()) {
         // The label of a commit added to the list from the reflog.
@@ -1976,10 +2035,12 @@ void RepoTab::fileMenu(const QPoint &pos) {
     } else if (idx.data(FileListModel::IsFolderRole).toBool()) {
         return;
     }
-    auto highlight = [this, path](bool only) {
-        QString text = only ? path : (m_findWhat->currentIndex() == kFindPaths && !m_findEdit->text().isEmpty()
-                                          ? m_findEdit->text() + QLatin1Char(' ') + path
-                                          : path);
+    // `path` is the file's id (a file in two sections of a stash's diff has one of its own).
+    const QString file = FileDiff::pathOfId(path);
+    auto highlight = [this, file](bool only) {
+        QString text = only ? file : (m_findWhat->currentIndex() == kFindPaths && !m_findEdit->text().isEmpty()
+                                          ? m_findEdit->text() + QLatin1Char(' ') + file
+                                          : file);
         m_findWhat->setCurrentIndex(kFindPaths);
         m_findEdit->setText(text);
         runFind();
@@ -1987,19 +2048,21 @@ void RepoTab::fileMenu(const QPoint &pos) {
     menu.addAction(tr("Highlight this too"), this, [highlight] { highlight(false); });
     menu.addAction(tr("Highlight this only"), this, [highlight] { highlight(true); });
     menu.addAction(tr("External diff"), this, [this, path] { externalDiff(path); });
-    std::optional<Oid> parent = sideCommit(true);
+    std::optional<Oid> parent = sideCommit(true, path);
     QAction *a = menu.addAction(tr("Blame parent commit"), this, [this, path] { blame(path, true, 0); });
     a->setEnabled(parent && !m_selected.isPseudo());
-    menu.addAction(tr("Blame this commit"), this, [this, path] { blame(path, false, 0); });
-    if (canOpenSubmodule(path))
-        menu.addAction(tr("Open submodule in new tab"), this, [this, path] { openSubmodule(path, Oid()); });
-    menu.addAction(tr("Copy path"), this, [path] { QApplication::clipboard()->setText(path); });
+    a = menu.addAction(tr("Blame this commit"), this, [this, path] { blame(path, false, 0); });
+    a->setEnabled(sideCommit(false, path).has_value());
+    if (canOpenSubmodule(file))
+        menu.addAction(tr("Open submodule in new tab"), this, [this, file] { openSubmodule(file, Oid()); });
+    menu.addAction(tr("Copy path"), this, [file] { QApplication::clipboard()->setText(file); });
     menu.exec(m_files->viewport()->mapToGlobal(pos));
 }
 
 void RepoTab::diffMenu(const DiffLineInfo &info, const QPoint &pos) {
     QMenu menu(this);
-    bool line = !info.path.isEmpty() && !info.kind.isNull() && !m_rangeDiff;
+    bool line = !info.path.isEmpty() && !info.kind.isNull() && !m_rangeDiff &&
+                sideCommit(info.kind == QLatin1Char('-'), info.path).has_value();
     QAction *a = menu.addAction(tr("Show origin of this line"), this, [this, info] { showLineOrigin(info); });
     a->setEnabled(line);
     a = menu.addAction(tr("Run blame on this line"), this, [this, info] {
@@ -2007,8 +2070,8 @@ void RepoTab::diffMenu(const DiffLineInfo &info, const QPoint &pos) {
         blame(info.path, old, old ? info.oldLine : info.newLine);
     });
     a->setEnabled(line);
-    if (!info.path.isEmpty() && canOpenSubmodule(info.path))
-        menu.addAction(tr("Open submodule in new tab"), this, [this, info] { openSubmodule(info.path, Oid()); });
+    if (const QString file = FileDiff::pathOfId(info.path); !file.isEmpty() && canOpenSubmodule(file))
+        menu.addAction(tr("Open submodule in new tab"), this, [this, file] { openSubmodule(file, Oid()); });
     // Local changes: the hunk under the mouse and its file.
     if (localActionSet() != DiffView::NoActions && !info.path.isEmpty()) {
         const int hunks = info.hunk >= 0 ? m_diff->hunkActions(info.path) : 0;
@@ -2105,6 +2168,7 @@ void RepoTab::refreshLocalChanges() {
             repo.localChanges(&st.index, &st.workdir, untracked);
             st.head = repo.head(&st.headBranch);
             st.staged = Ops::stagedSummary(repo);
+            st.stash = repo.stash(&st.stashCount);
         } catch (const GitError &) {
         }
         return st;
@@ -2129,6 +2193,16 @@ void RepoTab::onLocalStateReady() {
     if (st.head != m_refs.head || st.headBranch != m_refs.headBranch) {
         startLoad(true);
         return;
+    }
+    // Stashed, popped or dropped outside gitq: the stashes listed again, or the branch picker's count.
+    if (st.stash != m_refs.stash || st.stashCount != m_refs.stashCount) {
+        if (showingStashes()) {
+            startLoad(true);
+            return;
+        }
+        m_refs.stash = st.stash;
+        m_refs.stashCount = st.stashCount;
+        m_branchPicker->setRefs(m_refs);
     }
     if (!Settings::instance().showLocalChanges || !m_opts.showLocalChanges) return;
     const bool hasWorkdir = m_model->rowOf(Oid::workdirId()) >= 0, hasIndex = m_model->rowOf(Oid::indexId()) >= 0;
@@ -2647,10 +2721,14 @@ void RepoTab::removeBranch(const RefInfo &ref) {
     rereadRefs();
 }
 
-void RepoTab::externalDiff(const QString &path) {
+void RepoTab::externalDiff(const QString &id) {
+    const QString path = FileDiff::pathOfId(id);
     Oid newId = m_rangeDiff ? m_diffTo : m_selected;
     Oid oldId = m_rangeDiff ? m_diffFrom : Oid();
-    if (!m_rangeDiff) {
+    if (!m_rangeDiff && stashOf(m_selected)) {
+        newId = sideCommit(false, id).value_or(Oid::emptyTreeId());
+        oldId = sideCommit(true, id).value_or(Oid());
+    } else if (!m_rangeDiff) {
         if (newId.isWorkdir()) oldId = Oid::indexId();
         else if (newId.isIndex()) oldId = m_refs.head;
         else {
@@ -2677,15 +2755,26 @@ void RepoTab::externalDiff(const QString &path) {
         QMessageBox::warning(this, tr("External diff"), tr("Could not start %1").arg(prog));
 }
 
-std::optional<Oid> RepoTab::sideCommit(bool oldSide) const {
+std::optional<Oid> RepoTab::sideCommit(bool oldSide, const QString &id) const {
+    if (const StashEntry *s = m_rangeDiff ? nullptr : stashOf(m_selected)) {
+        const FileDiff *f = shownFile(id);
+        if (!f) return std::nullopt;
+        if (f->section == DiffEngine::kStagedSection) return oldSide ? s->base : s->indexCommit;
+        if (f->status == QLatin1Char('?')) {   // untracked: only in the untracked files' commit
+            if (oldSide || s->untracked.isNull()) return std::nullopt;
+            return s->untracked;
+        }
+        return oldSide ? s->indexCommit : s->id;
+    }
     if (!oldSide) return m_selected;
     const CommitInfo *c = m_model->commitAt(m_model->rowOf(m_selected));
     if (!c || c->parents.isEmpty()) return std::nullopt;
     return c->parents.first();
 }
 
-void RepoTab::blame(const QString &path, bool oldSide, int line) {
-    std::optional<Oid> at = sideCommit(oldSide);
+void RepoTab::blame(const QString &id, bool oldSide, int line) {
+    const QString path = FileDiff::pathOfId(id);
+    std::optional<Oid> at = sideCommit(oldSide, id);
     if (!at) return;
     QString repoPath = m_repoPath, file = path;
     Oid commit = *at;
@@ -2734,10 +2823,10 @@ void RepoTab::openSubmodule(const QString &path, const Oid &commit) {
 
 void RepoTab::showLineOrigin(const DiffLineInfo &info) {
     const bool old = info.kind == QLatin1Char('-');
-    std::optional<Oid> side = sideCommit(old);
+    std::optional<Oid> side = sideCommit(old, info.path);
     if (!side) return;
     Oid at = *side;
-    QString path = info.path;
+    QString path = FileDiff::pathOfId(info.path);
     const int line = old ? info.oldLine : info.newLine;
     if (line <= 0) return;
     SubmoduleLocation loc;
@@ -2845,6 +2934,68 @@ void RepoTab::showFromReflog(const Oid &id, const QString &label) {
     if (!known) m_extraTips.append({id, label});
     m_revealId = id;
     startLoad(false);
+}
+
+bool RepoTab::showingStashes() const { return m_branch == BranchPicker::stashesSpec(); }
+
+const StashEntry *RepoTab::stashOf(const Oid &id) const {
+    if (!showingStashes()) return nullptr;
+    for (const StashEntry &e : m_stashes)
+        if (e.id == id) return &e;
+    return nullptr;
+}
+
+QList<DiffView::Link> RepoTab::parentLinks(const CommitInfo &c) {
+    QList<DiffView::Link> out;
+    if (const StashEntry *s = stashOf(c.id)) {
+        if (!s->base.isNull()) out.append({s->base, headlineOf(s->base)});
+        return out;
+    }
+    for (const Oid &p : c.parents) out.append({p, headlineOf(p)});
+    return out;
+}
+
+void RepoTab::followCommitLink(const Oid &id) {
+    if (selectCommit(id)) return;
+    if (showingStashes()) {
+        // A stash's base: among the commits.
+        leaveStashes();
+        revealCommit(id);
+        return;
+    }
+    emit statusMessage(tr("Commit %1 is not in the current view").arg(id.shortHex(10)), 5000);
+}
+
+void RepoTab::leaveStashes() {
+    if (!showingStashes()) return;
+    QString spec = m_branchBeforeStashes;
+    if (spec.startsWith(QLatin1String("refs/")) &&
+        std::none_of(m_refs.refs.cbegin(), m_refs.refs.cend(), [&](const RefInfo &r) { return r.fullName == spec; }))
+        spec.clear();
+    m_branchBeforeStashes.clear();
+    chooseBranch(spec);
+}
+
+void RepoTab::stashMenu(const StashEntry &s, const QPoint &pos) {
+    QMenu menu(this);
+    const QString name = s.selector();
+    const Oid id = s.id, base = s.base;
+    menu.addAction(tr("Copy stash name"), this, [name] { QApplication::clipboard()->setText(name); });
+    menu.addAction(tr("Copy commit ID"), this, [id] { QApplication::clipboard()->setText(id.hex()); });
+    menu.addSeparator();
+    QAction *a = menu.addAction(tr("Show base commit"), this, [this, base] {
+        leaveStashes();
+        revealCommit(base);
+    });
+    a->setToolTip(tr("Show the commit the stash was made on among the commits"));
+    a->setEnabled(!base.isNull());
+    menu.exec(pos);
+}
+
+const FileDiff *RepoTab::shownFile(const QString &id) const {
+    for (const FileDiff &f : m_lastDiff.files)
+        if (f.id() == id) return &f;
+    return nullptr;
 }
 
 void RepoTab::showRefsDialog() {

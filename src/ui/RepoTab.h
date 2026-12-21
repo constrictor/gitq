@@ -11,6 +11,7 @@
 #include "git/Repository.h"
 #include "git/Search.h"
 #include "git/Staging.h"
+#include "git/Stashes.h"
 #include "model/FileListModel.h"
 #include "ui/DiffView.h"
 
@@ -101,9 +102,14 @@ public:
     void editView();
     void deleteView();
     // Whose commits the list shows in place of the view's revisions (the branch picker's choice):
-    // empty for the view's own, HEAD, --branches, --all or a full ref name. Kept across views.
+    // empty for the view's own, HEAD, --branches, --all or a full ref name; or the stashes instead
+    // of commits (BranchPicker::stashesSpec()). Kept across views.
     QString branch() const { return m_branch; }
     void setBranch(const QString &spec);
+    // The list shows the stashes, one row each (stash@{0} first), instead of commits. A stash's
+    // diff has two sections: what was staged and what was not (DiffEngine::diffStash()).
+    bool showingStashes() const;
+    const QList<StashEntry> &stashes() const { return m_stashes; }
 
     // Re-reads the local changes (index, work tree, HEAD) and updates the local changes rows, their
     // diff and the Commit pane if they changed. Called when the git directory changes, when the
@@ -137,6 +143,8 @@ private:
         Oid head;
         QString headBranch;
         StagedSummary staged;
+        Oid stash;            // Repository::stash()
+        int stashCount = 0;
     };
     struct LocalOpJob {
         OpResult result;
@@ -169,6 +177,18 @@ private:
     // A commit from the reflog: selected in the list, which first gets it as an extra tip (labelled
     // `label`) if the view doesn't contain it.
     void showFromReflog(const Oid &id, const QString &label);
+    // The stash listed with commit `id` (nullptr if the list doesn't show stashes, or not that one).
+    const StashEntry *stashOf(const Oid &id) const;
+    // The parent links of the header of `c`: a stash's is the commit it was made on.
+    QList<DiffView::Link> parentLinks(const CommitInfo &c);
+    // A commit link of the diff's header followed: selected, or with the stashes listed, shown
+    // among the commits the list showed before (its base, say).
+    void followCommitLink(const Oid &id);
+    // Back from the stashes to the commits the list showed before them.
+    void leaveStashes();
+    void stashMenu(const StashEntry &s, const QPoint &pos);
+    // The file of the diff shown whose FileDiff::id() is `id` (nullptr if none).
+    const FileDiff *shownFile(const QString &id) const;
 
     // selection & display
     void onCurrentRowChanged(int row);
@@ -257,10 +277,13 @@ private:
     void renameBranch(const RefInfo &ref);
     void removeBranch(const RefInfo &ref);
     void externalDiff(const QString &path);
-    // Commit of the diff's old side (first parent) or new side, or null if there is none.
-    std::optional<Oid> sideCommit(bool oldSide) const;
-    // Blame `path` on the old or new side of the diff; inside a submodule, in the submodule.
-    void blame(const QString &path, bool oldSide, int line);
+    // Commit of the diff's old side (first parent) or new side of the file `id` (its
+    // FileDiff::id()), or none if there is none. A stash's: by the file's section (its base and
+    // index commits for a staged file, the index and stash commits for an unstaged one, its
+    // untracked files' commit for an untracked one).
+    std::optional<Oid> sideCommit(bool oldSide, const QString &id = {}) const;
+    // Blame the file `id` on the old or new side of the diff; inside a submodule, in the submodule.
+    void blame(const QString &id, bool oldSide, int line);
     // Open the submodule at or containing `path` in a tab, at `commit` (null: the one shown).
     void openSubmodule(const QString &path, const Oid &commit);
     bool canOpenSubmodule(const QString &path) const;
@@ -319,6 +342,9 @@ private:
     QPointer<ReflogWindow> m_reflogWindow;
     QPointer<RangeDiffWindow> m_rangeDiffWindow;
     QPointer<ReviewWindow> m_reviewWindow;
+    // The stashes listed (with the stashes shown), and the choice the list had before them.
+    QList<StashEntry> m_stashes;
+    QString m_branchBeforeStashes;
     LogOptions m_opts;
     QElapsedTimer m_loadTimer;
 

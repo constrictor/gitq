@@ -1,6 +1,7 @@
 #include "git/LogLoader.h"
 
 #include "git/Repository.h"
+#include "git/Stashes.h"
 
 #include <QElapsedTimer>
 #include <QHash>
@@ -212,6 +213,24 @@ private:
 QString loadLog(const Repository &repo, const LogOptions &o, const std::function<void(CommitPtrList &&)> &sink,
                 const std::atomic<bool> *cancel, int batchSize) {
     auto cancelled = [&] { return cancel && cancel->load(std::memory_order_relaxed); };
+
+    if (o.stashes) {
+        // One row per stash, standing alone: no lanes, no local changes rows.
+        Emitter out(sink, batchSize);
+        for (const StashEntry &e : Stashes::list(repo)) {
+            if (cancelled()) return QStringLiteral("cancelled");
+            CommitPtr c = repo.lookupCommit(e.id);
+            if (!c) continue;
+            auto info = QSharedPointer<CommitInfo>::create();
+            Repository::fillCommitInfo(c.get(), *info);
+            info->parents.clear();
+            info->subject = e.message;
+            info->rawMessage = e.message.toUtf8();
+            out.add(std::move(info));
+        }
+        out.flush();
+        return {};
+    }
 
     QString error;
     ResolvedRevs revs = RevArgs::resolve(repo, o, &error);

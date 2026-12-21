@@ -15,6 +15,10 @@ struct RefSet {
     QMultiHash<Oid, int> byCommit;   // commit id -> index into refs
     QString headBranch;               // short name of checked-out branch; empty if detached
     Oid head;                         // commit HEAD points to (null if unborn)
+    // The stash (refs/stash, not in `refs`): the newest stash commit (null if none) and how many
+    // stashes there are.
+    Oid stash;
+    int stashCount = 0;
 
     QList<RefInfo> refsFor(const Oid &id) const;
 };
@@ -43,6 +47,8 @@ public:
     unsigned submoduleStatus(const QString &path) const;
 
     RefSet loadRefs() const;
+    // The newest stash commit (null if none) and, in `count`, how many stashes there are.
+    Oid stash(int *count = nullptr) const;
     // The commit HEAD points to (null if unborn); `branch`, if given, gets the short name of the
     // branch checked out (empty if detached or unborn).
     Oid head(QString *branch = nullptr) const;

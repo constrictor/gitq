@@ -74,6 +74,14 @@ simplification and parent rewriting (tested against `git rev-list --parents`).
   go with the branch checked out); each tab keeps its choice across restarts. A ref label's menu
   offers *Show this branch's commits* too, and if the branch shown is removed the list goes back to
   the view's commits.
+- Stashes: when there are any, the branch chip offers *Stashes (N)*, which lists the stashes instead
+  of the commits, newest first, each labelled `stash@{n}`. A stash's diff has two parts, each with a
+  heading: *Staged* (what was in the index, against the commit it was made on) and *Unstaged and
+  untracked* (the work tree against that index, with the untracked files of `git stash -u`). A file
+  both staged and changed again is in each part, folded and expanded on its own; the file list has a
+  node per part. The header's Parent link leads back to the commits, at the stash's base. Selecting
+  two stashes compares their work trees. Viewing only: stashes are made, applied and dropped with
+  git, and the list follows (it goes back to the commits when the last one is gone).
 - Multi-line commit list (View menu): author and date under the headline, the commit id at the top
   right (shortened when the row is narrow).
 - Range of commits: Shift+click (or drag) in the commit list selects a continuous range of rows and

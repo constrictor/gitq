@@ -92,8 +92,26 @@ struct FileDiff {
     // The file's linguist-generated attribute (.gitattributes, as GitHub reads it): 1 set (or
     // "true"), 0 unset (or "false"), -1 unspecified.
     int generatedAttr = -1;
+    // A diff in sections (DiffResult::sections): the one the file is in. A file can be in more
+    // than one section (a stash's file both staged and changed again), so its path alone doesn't
+    // tell the entries apart: one that is already in an earlier section gets a `key` of its own,
+    // sectionKey(), which id() returns. Everything that tells files apart (folds, the lines shown,
+    // buttons, the file list) goes by id(); reading the repository, showing and copying the path
+    // go by the paths.
+    int section = 0;
+    QString key;
 
     QString path() const { return newPath.isEmpty() ? oldPath : newPath; }
+    QString id() const { return key.isEmpty() ? path() : key; }
+    // The key of `path` in section `section`: a NUL (which no path holds), the section and a
+    // slash before the path, so that the file's name and extension stay at its end.
+    static QString sectionKey(int section, const QString &path) {
+        return QChar(0) + QString::number(section) + QLatin1Char('/') + path;
+    }
+    // The path an id() stands for.
+    static QString pathOfId(const QString &id) {
+        return id.startsWith(QChar(0)) ? id.mid(id.indexOf(QLatin1Char('/')) + 1) : id;
+    }
     // Numbers of added and removed lines (for combined diffs: lines added / removed against any parent).
     void countChanges(int *added, int *removed) const;
 
@@ -104,11 +122,23 @@ struct FileDiff {
     QList<Hunk> hunks() const;
 };
 
+// A section of a diff made of several diffs one after the other (DiffResult::sections).
+struct DiffSection {
+    QString title;   // its heading: "Staged"
+    QString label;   // the chip on its files' header bars: "staged"
+    QString tip;     // what it is, for the chip's tooltip
+    bool operator==(const DiffSection &) const = default;
+};
+
 struct DiffResult {
     QList<FileDiff> files;            // a submodule's file changes follow its entry
     QList<SubmoduleChange> submodules;
     QString error;
     int context = -1;                 // lines of context the hunks were made with (-1: not known)
+    // A diff made of several diffs one after the other (a stash: its staged changes, then its
+    // unstaged ones). The files are in section order (FileDiff::section). Empty: one diff, no
+    // sections.
+    QList<DiffSection> sections{};
 
     // The expanded submodule whose files contain `path`, or the submodule at `path` itself.
     const SubmoduleChange *submoduleFor(const QString &path) const;
@@ -130,6 +160,12 @@ public:
     static DiffResult diffBetween(const Repository &repo, const Oid &from, const Oid &to, const DiffOptions &opts);
     // Diff of a merge against one of its parents (1-based index), like `git diff M^n M`.
     static DiffResult diffAgainstParent(const Repository &repo, const Oid &id, int parent, const DiffOptions &opts);
+    // What the stash commit `stash` holds, in two sections: the changes that were staged (its
+    // base to its index commit, `git diff stash^1 stash^2`) and the ones that were not (the index
+    // commit to the stash, `git diff stash^2 stash`) with the untracked files of `git stash -u`
+    // (its third parent, status '?'), in path order.
+    static DiffResult diffStash(const Repository &repo, const Oid &stash, const DiffOptions &opts);
+    static constexpr int kStagedSection = 0, kUnstagedSection = 1;
 
     // Combined diff of `result` against `parents` (exposed for tests).
     static FileDiff combinedFileDiff(const QString &path, const QList<QByteArray> &parents, const QByteArray &result,

@@ -27,6 +27,7 @@ enum class Glyph {
     ArrowUp,
     ArrowDown,
     Check,        // the current choice in a list
+    Stash,        // the stash: a tray
 };
 
 // Draws `g` into `r` (a square works best) in `color`.

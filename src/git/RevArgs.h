@@ -48,6 +48,9 @@ struct LogOptions {
     // Prepend pseudo commits for local changes when HEAD is in the view.
     bool showLocalChanges = false;
     bool showUntracked = false;   // untracked files make the local changes row appear
+    // List the stashes instead of commits (Stashes::list(), newest first): each stash commit
+    // without its parents, its message as its subject. The other options don't apply.
+    bool stashes = false;
 
     bool operator==(const LogOptions &) const = default;
 };

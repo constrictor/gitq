@@ -1,6 +1,7 @@
 // The chip above the commit list choosing whose commits the list shows: the view's own revisions,
-// the current branch, all branches, all refs, or one local branch, remote branch or tag. Clicking it
-// opens a popup with a filter field over the list of choices.
+// the current branch, all branches, all refs, or one local branch, remote branch or tag; or the
+// stashes instead of commits. Clicking it opens a popup with a filter field over the list of
+// choices.
 #pragma once
 
 #include "git/Repository.h"
@@ -25,6 +26,8 @@ public:
     static QString headSpec() { return QStringLiteral("HEAD"); }
     static QString branchesSpec() { return QStringLiteral("--branches"); }
     static QString allSpec() { return QStringLiteral("--all"); }
+    // The stashes (stash@{0}, stash@{1}, ...) instead of commits.
+    static QString stashesSpec() { return QStringLiteral("--stashes"); }
 
     explicit BranchPicker(QWidget *parent = nullptr);
 

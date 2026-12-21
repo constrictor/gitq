@@ -2,6 +2,8 @@
 // - Flat: the files the commit changes, one row each; a submodule is a node holding its own changed files.
 // - Grouped: the same, with a node for each folder holding the files directly in it.
 // - Tree: nested folder nodes (the changed files, or all files of the commit).
+// A diff in sections (a stash's staged and unstaged changes) has a node for each section at the
+// top, holding its files in the mode's layout.
 #pragma once
 
 #include <QAbstractItemModel>
@@ -18,7 +20,7 @@ class FileListModel : public QAbstractItemModel {
     Q_OBJECT
 public:
     enum Role {
-        PathRole = Qt::UserRole + 1,   // a file's or submodule's path (empty for "Comments" and folders)
+        PathRole = Qt::UserRole + 1,   // a file's or submodule's Entry::path, its id (empty for "Comments" and folders)
         IsCommentsRole,
         StatusRole,
         IsFolderRole,   // a folder node
@@ -28,21 +30,29 @@ public:
         NameRole,       // what to show: the path relative to its parent node, or the name
         IsSubmoduleRole,
         ExpandableRole,   // a submodule whose file changes can be shown
-        FolderPathRole,   // a folder node's path
+        FolderPathRole,   // a folder node's path; in a list with sections, qualified by its section (folderKey())
         ViewedRole,       // reviewing: a file's DiffView::ViewedState (none when not reviewing)
+        IsSectionRole,    // a section's node (also a folder node: IsFolderRole)
     };
 
     enum Mode { Flat, Grouped, Tree };
 
     struct Entry {
-        QString path;       // empty for the "Comments" entry
+        // The file's FileDiff::id(): its path, or a key of its own for a file in more than one
+        // section (FileDiff::pathOfId() gives its path). Empty for the "Comments" entry.
+        QString path;
         QChar status;       // A/M/D/R... for changes, null in tree mode
         int added = -1, removed = -1;
         bool binary = false;
         QString inSubmodule;      // innermost submodule containing the file (empty: none)
         bool submodule = false;   // the entry is a submodule
         bool expandable = false;  // ... whose file changes can be shown
+        int section = -1;         // a diff in sections: the section the file is in (-1: no sections)
+        QString sectionTitle;     // ... and its title
     };
+    // A list with sections: the FolderPathRole of the folder `folder` in section `section` (empty
+    // folder: the section's own node).
+    static QString folderKey(int section, const QString &folder);
 
     explicit FileListModel(QObject *parent = nullptr);
     ~FileListModel() override;

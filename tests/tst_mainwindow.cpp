@@ -3313,6 +3313,177 @@ private slots:
         QSettings().remove(QStringLiteral("session"));
     }
 
+    // "Stashes" in the branch picker: the stashes instead of the commits, each in two sections.
+    void stashes() {
+        QSettings().remove(QStringLiteral("session"));
+        test::TestRepo r;
+        const QString base = r.commit("Initial commit", {{"both.txt", textLines("both", 60)}, {"keep.txt", "keep\n"},
+                                                          {"staged.txt", textLines("staged", 5)}});
+        // stash@{1} (-u): staged.txt staged, both.txt staged and changed again further down, an
+        // untracked file. stash@{0}: keep.txt.
+        QByteArray both = textLines("both", 60);
+        both.replace("both 3\n", "both three\n");
+        r.write("both.txt", both);
+        QByteArray staged = textLines("staged", 5);
+        staged.replace("staged 1\n", "staged one\n");
+        r.write("staged.txt", staged);
+        r.git({"add", "both.txt", "staged.txt"});
+        both.replace("both 50\n", "both fifty\n");
+        r.write("both.txt", both);
+        r.write("new.txt", textLines("untracked", 80));   // room below both.txt's second copy
+        r.git({"stash", "push", "-q", "-u", "-m", "two parts"});
+        r.write("keep.txt", "kept\n");
+        r.git({"stash", "-q"});
+        const QString s0 = r.rev("stash@{0}"), s1 = r.rev("stash@{1}");
+
+        MainWindow w(r.path(), {});
+        w.resize(1200, 900);
+        w.show();
+        waitLoaded(&w);
+        RepoTab *tab = w.currentTab();
+        auto *picker = child<BranchPicker>(&w, "branchPicker");
+        auto *list = child<QListWidget>(&w, "branchList");
+        auto *filter = child<QLineEdit>(&w, "branchFilter");
+        auto *view = child<DiffView>(&w, "diffView");
+        QCOMPARE(model(&w)->rowCount(), 1);
+
+        // The entry follows "All refs", with the number of stashes.
+        QTest::mouseClick(picker, Qt::LeftButton);
+        QTRY_VERIFY(picker->isPopupVisible());
+        QList<QListWidgetItem *> found = list->findItems(QStringLiteral("Stashes (2)"), Qt::MatchExactly);
+        QCOMPARE(found.size(), 1);
+        QCOMPARE(list->row(found[0]), list->row(list->findItems(QStringLiteral("All refs"), Qt::MatchExactly).value(0)) + 1);
+        shot(child<QFrame>(&w, "branchPopup"), QStringLiteral("stash-picker"));
+        QTest::keyClicks(filter, QStringLiteral("stash"));
+        QTest::keyClick(filter, Qt::Key_Return);
+        QVERIFY(!picker->isPopupVisible());
+        QVERIFY(tab->showingStashes());
+        QCOMPARE(tab->branch(), BranchPicker::stashesSpec());
+        QCOMPARE(picker->text(), QStringLiteral("Stashes"));
+
+        // One row each, newest first, with its stash@{n} label and no lanes; no local changes row.
+        QTRY_COMPARE(model(&w)->rowCount(), 2);
+        QCOMPARE(model(&w)->commitAt(0)->id.hex(), s0);
+        QCOMPARE(model(&w)->commitAt(1)->id.hex(), s1);
+        QCOMPARE(model(&w)->commitAt(1)->subject, QStringLiteral("On master: two parts"));
+        QVERIFY(model(&w)->commitAt(1)->parents.isEmpty());
+        for (int i = 0; i < 2; ++i) {
+            const QList<RefInfo> refs = model(&w)->refsFor(model(&w)->commitAt(i)->id);
+            QCOMPARE(refs.size(), 1);
+            QCOMPARE(refs[0].kind, RefInfo::Stash);
+            QCOMPARE(refs[0].name, QStringLiteral("stash@{%1}").arg(i));
+        }
+        QTRY_COMPARE(selectedId(&w), s0);
+
+        // Its two sections: both.txt is in each, as two files.
+        selectId(&w, s1);
+        const QString again = FileDiff::sectionKey(1, QStringLiteral("both.txt"));
+        QTRY_COMPARE(diffFiles(&w), (QStringList{"both.txt", "staged.txt", again, "new.txt"}));
+        QString text = diffText(&w);
+        QVERIFY2(text.contains(QStringLiteral("Staged · 2 files")), qPrintable(text));
+        QVERIFY(text.contains(QStringLiteral("Unstaged and untracked · 2 files")));
+        QVERIFY(text.indexOf(QStringLiteral("Staged · ")) < text.indexOf(QStringLiteral("both three")));
+        QVERIFY(text.indexOf(QStringLiteral("both three")) < text.indexOf(QStringLiteral("Unstaged and untracked · ")));
+        QVERIFY(text.indexOf(QStringLiteral("Unstaged and untracked · ")) < text.indexOf(QStringLiteral("both fifty")));
+        QVERIFY(!text.contains(QChar(0)));
+        QCOMPARE(text.count(QStringLiteral("both 2\n")), 1);   // only around the staged change
+        QVERIFY(text.contains(QStringLiteral("Parent: ") + Oid::fromHex(base).shortHex(10)));
+        shot(&w, QStringLiteral("stash"));
+
+        // Folding one copy leaves the other; so does showing the lines a hunk leaves out.
+        auto click = [&](const QRectF &b) {
+            QVERIFY(!b.isNull());
+            QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, b.center().toPoint());
+        };
+        view->scrollToFile(again);
+        QTRY_VERIFY(!view->foldButton(again).isNull());
+        click(view->foldButton(again));
+        QVERIFY(view->isFolded(again));
+        QVERIFY(!view->isFolded(QStringLiteral("both.txt")));
+        QVERIFY(diffText(&w).contains(QStringLiteral("both three")));
+        QVERIFY(!diffText(&w).contains(QStringLiteral("both fifty")));
+        click(view->foldButton(again));
+        QVERIFY(!view->isFolded(again));
+        QVERIFY(view->expandGap(QStringLiteral("both.txt"), 1, DiffView::ExpandAll));
+        QTRY_VERIFY(view->hasExpanded(QStringLiteral("both.txt")));
+        QVERIFY(!view->hasExpanded(again));
+        QCOMPARE(diffText(&w).count(QStringLiteral("both 30\n")), 1);   // the staged copy, shown whole
+
+        // The file list: a node for each section.
+        Files files(child<QTreeView>(&w, "fileList"));
+        QModelIndexList sections;
+        for (int i = 0; i < files.model->rowCount(); ++i)
+            if (files.model->index(i, 0).data(FileListModel::IsSectionRole).toBool()) sections << files.model->index(i, 0);
+        QCOMPARE(sections.size(), 2);
+        QCOMPARE(sections[0].data(Qt::DisplayRole).toString(), QStringLiteral("Staged"));
+        QCOMPARE(sections[1].data(Qt::DisplayRole).toString(), QStringLiteral("Unstaged and untracked"));
+        const QModelIndex first = files.file("both.txt"), second = files.model->indexOfPath(again);
+        QVERIFY(first.isValid() && second.isValid());
+        QCOMPARE(first.parent(), sections[0]);
+        QCOMPARE(second.parent(), sections[1]);
+        QCOMPARE(second.data(Qt::DisplayRole).toString(), QStringLiteral("both.txt"));
+        files.click(second);
+        QTRY_COMPARE(view->fileAtTop(), again);
+        files.click(first);
+        QTRY_COMPARE(view->fileAtTop(), QStringLiteral("both.txt"));
+
+        // A label's menu: the stash's name.
+        RefInfo label = model(&w)->refsFor(Oid::fromHex(s1)).value(0);
+        QTimer::singleShot(100, this, [] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            if (!menu) return;
+            for (QAction *a : menu->actions())
+                if (a->text() == QStringLiteral("Copy stash name")) menu->setActiveAction(a);
+            QTest::keyClick(menu, Qt::Key_Return);
+        });
+        emit child<CommitListView>(&w, "commitList")->refContextMenu(1, label, w.mapToGlobal(QPoint(200, 200)));
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("stash@{1}"));
+
+        // A stash made outside gitq shows up.
+        r.write("keep.txt", "again\n");
+        r.git({"stash", "-q"});
+        tab->refreshLocalChanges();
+        QTRY_COMPARE(model(&w)->rowCount(), 3);
+        QVERIFY(tab->showingStashes());
+
+        // Two stashes selected: from the older one's work tree to the newer one's, no sections.
+        auto *commits = child<QTreeView>(&w, "commitList");
+        commits->setCurrentIndex(model(&w)->index(0, 0));
+        QTRY_COMPARE(selectedId(&w), r.rev("stash@{0}"));
+        commits->selectionModel()->select(model(&w)->index(1, 0), QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        QTRY_VERIFY(diffText(&w).contains(QStringLiteral("untracked files are left out")));
+        QTRY_COMPARE(diffFiles(&w), QStringList{QStringLiteral("keep.txt")});
+        text = diffText(&w);
+        QVERIFY(text.indexOf(QStringLiteral("stash@{1}")) >= 0 &&
+                text.indexOf(QStringLiteral("stash@{1}")) < text.indexOf(QStringLiteral("stash@{0}")));
+        QVERIFY(text.contains(QStringLiteral("-kept")) && text.contains(QStringLiteral("+again")));
+        QVERIFY(!text.contains(QStringLiteral("Staged · ")));
+
+        // The base commit's link: back to the commits, with it selected.
+        selectId(&w, r.rev("stash@{2}"));
+        emit view->commitLinkActivated(Oid::fromHex(base));
+        QTRY_VERIFY(!tab->showingStashes());
+        QTRY_COMPARE(selectedId(&w), base);
+        QCOMPARE(picker->text(), QStringLiteral("master"));
+        QCOMPARE(model(&w)->rowCount(), 1);
+
+        // No stashes any more: back to the commits.
+        tab->setBranch(BranchPicker::stashesSpec());
+        QTRY_COMPARE(model(&w)->rowCount(), 3);
+        r.git({"stash", "clear"});
+        tab->startLoad(true);
+        QVERIFY(!tab->showingStashes());
+        QVERIFY(w.statusBar()->currentMessage().contains(QStringLiteral("no stashes any more")));
+        QTRY_COMPARE(selectedId(&w), base);
+        QCOMPARE(picker->text(), QStringLiteral("master"));
+        // ... and the entry is gone.
+        QTest::mouseClick(picker, Qt::LeftButton);
+        QTRY_VERIFY(picker->isPopupVisible());
+        QVERIFY(list->findItems(QStringLiteral("Stashes"), Qt::MatchStartsWith).isEmpty());
+        QTest::keyClick(filter, Qt::Key_Escape);
+        QSettings().remove(QStringLiteral("session"));
+    }
+
     void dockablePanes() {
         auto reset = [](QWidget *w) {
             for (QAction *a : w->findChildren<QAction *>())

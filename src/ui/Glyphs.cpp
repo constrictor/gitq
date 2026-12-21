@@ -123,6 +123,19 @@ void drawGlyph(QPainter *p, Glyph g, const QRectF &box, const QColor &color) {
     case Glyph::Check:
         p->drawPolyline(QPolygonF{P(0.16, 0.54), P(0.4, 0.78), P(0.86, 0.26)});
         break;
+    case Glyph::Stash: {
+        // A tray: slanted sides, a flat bottom, a dip in its rim.
+        QPainterPath path(P(0.1, 0.52));
+        path.lineTo(P(0.26, 0.18));
+        path.lineTo(P(0.74, 0.18));
+        path.lineTo(P(0.9, 0.52));
+        path.lineTo(P(0.9, 0.82));
+        path.lineTo(P(0.1, 0.82));
+        path.closeSubpath();
+        p->drawPath(path);
+        p->drawPolyline(QPolygonF{P(0.1, 0.52), P(0.34, 0.52), P(0.4, 0.64), P(0.6, 0.64), P(0.66, 0.52), P(0.9, 0.52)});
+        break;
+    }
     }
     p->restore();
 }
